@@ -1,26 +1,61 @@
 import "dotenv/config";
 
 import cors from "cors";
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
 
 import { env } from "./config/env";
 import healthRoutes from "./routes/health.routes";
-import profileRoutes from "./routes/profile.routes";
 import journeyRoutes from "./routes/journey.routes";
+import profileRoutes from "./routes/profile.routes";
+import { createContactRouter } from "./routes/contact.routes";
 
 const app = express();
+const contactRoutePath = "/api/v1/contact";
 
 app.disable("x-powered-by");
+// Render terminates the public request before it reaches this Express process.
+app.set("trust proxy", 1);
+
+const apiCors = cors({
+	origin:
+		env.CORS_ORIGIN === "*"
+			? "*"
+			: env.CORS_ORIGIN.split(",").map((origin) => origin.trim()),
+});
+
+app.use((req, res, next) => {
+	if (
+		req.path === contactRoutePath ||
+		req.path.startsWith(`${contactRoutePath}/`)
+	) {
+		return next();
+	}
+	return apiCors(req, res, next);
+});
+
+const contactOrigins = env.CONTACT_CORS_ORIGINS.split(",")
+	.map((origin) => origin.trim())
+	.filter(Boolean);
 
 app.use(
-	cors({
-		origin:
-			env.CORS_ORIGIN === "*"
-				? "*"
-				: env.CORS_ORIGIN.split(",").map((origin) => origin.trim()),
-	}),
+	contactRoutePath,
+	cors({ origin: contactOrigins }),
+	express.json({ limit: "16kb" }),
+	createContactRouter(),
 );
 
+const contactBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+	const parseError = error as { status?: number; type?: string };
+	if (parseError?.type === "entity.too.large") {
+		return res.status(413).json({ message: "Contact request is too large." });
+	}
+	if (parseError?.status === 400) {
+		return res.status(400).json({ message: "Contact request must contain valid JSON." });
+	}
+	return next(error);
+};
+
+app.use(contactRoutePath, contactBodyErrorHandler);
 app.use(express.json({ limit: "1mb" }));
 
 app.use("/api/v1/health", healthRoutes);
