@@ -4,7 +4,7 @@ Node.js and TypeScript API for Track Me and the public portfolio contact form. T
 
 ## Local development
 
-Use Node.js 22.12+ or 24.x and Docker Compose v2. Copy `.env.example` to `.env`, set distinct local MySQL app and root passwords, update `DATABASE_URL`, and fill in the Supabase settings for authenticated routes. Use the same app credentials in both places. Percent-encode the username and password inside the URL if they contain reserved characters. Use a plain TCP URL of the form `mysql://user:password@host:port/database` for this local setup. Keep `.env` private.
+Use Node.js 22.12+ or 24.x and Docker Compose v2. Copy `.env.example` to `.env`, set distinct local MySQL app and root passwords, update `DATABASE_URL`, and configure the JWT signing key described below. Use the same app credentials in both places. Percent-encode the username and password inside the URL if they contain reserved characters. Use a plain TCP URL of the form `mysql://user:password@host:port/database` for this local setup. Keep `.env` private.
 
 ```sh
 npm ci
@@ -55,7 +55,7 @@ npm test
 npm run build
 ```
 
-The automated tests cover the public contact endpoint and HTTP shutdown, including request draining and timeout behavior. For the database integration test, create a disposable local database ending in `_test` and a separate password-protected account. Use the local MySQL root prompt and substitute a new test password for the placeholder:
+The automated tests cover the public contact endpoint, HTTP shutdown, and JWT validation. The MySQL integration suite also checks registration, login, rate limits, and cross-user journey access. To run it, create a disposable local database ending in `_test` and a separate password-protected account. Use the local MySQL root prompt and substitute a new test password for the placeholder:
 
 ```sql
 CREATE DATABASE track_me_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -86,7 +86,23 @@ To wipe the whole Compose database volume, including manual shadow and test sche
 
 ## Database cutover and authentication
 
-Phase 1A starts with a fresh MySQL schema. Switch PostgreSQL connection strings to MySQL and apply the new baseline. Existing PostgreSQL migration history and data are outside this cutover. The HTTP routes and Supabase bearer-token contract continue to work as before. See [the Phase 1B authentication proposal](docs/phase-1b-auth.md).
+Phase 1A starts with a fresh MySQL schema. Switch PostgreSQL connection strings to MySQL and apply the migrations. On an existing Phase 1A MySQL database, the authentication migration preserves legacy account IDs and their journey ownership. Legacy accounts have no local credentials. Registering the same email creates a separate account and grants no ownership of legacy journeys. Supabase-issued bearer tokens are rejected. Use a backend-issued bearer token for profile and journey routes.
+
+For local setup, generate each HS256 key with `openssl rand -base64 32`. Enter the result privately in the `JWT_KEYS` JSON object in `.env`, keyed by the ID in `JWT_ACTIVE_KEY_ID` (for example, `v1`). Keep issuer and audience consistent across API instances. The API validates the key ring on startup. To rotate, distribute the new key to all instances before switching the active ID. Keep the previous key available for verification for at least 15 minutes after its last issuance. Every holder of an HS256 key can sign tokens, so keep the ring restricted to trusted API instances.
+
+| Endpoint                     | Behavior                                                                                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/v1/auth/register` | Accepts `email` and a 15–128 character `password`. Returns the same `202` response for new and duplicate email addresses.                                 |
+| `POST /api/v1/auth/login`    | Accepts `email` and `password`. On success returns `accessToken`, `tokenType`, and `expiresIn` (900 seconds). Invalid credentials return a generic `401`. |
+| `GET /api/v1/auth/me`        | Requires a bearer token and returns the current account, including `emailVerifiedAt`.                                                                     |
+
+Email addresses are trimmed and lowercased. Email verification delivery is a later phase, so local accounts begin unverified and can log in. A non-null `disabledAt` blocks login and protected requests. Duplicate registrations leave existing accounts unchanged and return the same status and body as new registrations. The ability to sign in after registering still reveals whether a submitted address was newly claimed.
+
+Registration and login use 15-minute IP and normalized-email quotas. Each in-memory store caps its keys and rejects new keys until the next window when full. Counters reset on restart and are per process. Password hashing accepts at most four concurrent operations per process. Use shared, expiring counters and an edge rate limit before exposing multiple API instances. Keep Prisma query debugging and proxy request-body and authorization-header logging disabled in environments that handle real credentials.
+
+Auth rate limits use the socket peer by default. Enable `AUTH_TRUST_PROXY=true` only behind a single, same-host Caddy or Nginx instance. In this mode the API binds to `127.0.0.1` and uses a single valid `X-Forwarded-For` address only from a loopback socket. Configure the proxy to overwrite the header with the peer address rather than append incoming values. In a Caddy `reverse_proxy` block use `header_up X-Forwarded-For {remote_host}`. In a direct-edge Nginx location use `proxy_set_header X-Forwarded-For $remote_addr;`. For a CDN or multiple proxy hops, review the trust chain separately before enabling forwarded-IP limits.
+
+See [the Phase 1B authentication proposal](docs/phase-1b-auth.md) for later session and recovery work.
 
 ## Portfolio contact endpoint
 

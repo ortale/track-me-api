@@ -1,8 +1,8 @@
 # Phase 1B authentication proposal
 
-Phase 1A still uses `@supabase/supabase-js`. The auth middleware creates the client with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, resolves bearer tokens through `supabase.auth.getUser`, and exposes `req.supabaseUser`. Every profile and journey route uses that middleware. The controllers use the Supabase subject to look up or create a local `User` via `authUserId`. Profile responses take the email from the Supabase principal. Health and contact routes are public.
+Phase 1B.1 replaces Supabase middleware with local access-token verification. Registration creates local accounts, profiles use the local account ID, and journeys are scoped to `Journey.userId`. The Supabase SDK and environment settings are gone. The historical `authUserId` column remains as nullable `legacyAuthUserId` to preserve the old identity mapping. A later legacy-account cutover can remove it after resolving ownership.
 
-In Phase 1B, replace the middleware with local access-token verification and expose an application principal keyed by `User.id`. Move account creation into registration. Read and update the profile by local user ID and scope journey operations directly to `Journey.userId`. Update clients to use the API’s registration, login, refresh, logout, verification and password-reset endpoints. Supabase-issued sessions will require a new login. Once the client cutover is complete, remove the SDK, environment keys, request augmentation and `User.authUserId`.
+This proposal describes the eventual schema once legacy accounts are resolved, plus the future refresh, verification, and password-reset flows. Phase 1B.1 access tokens contain no session claim because refresh sessions are a later stage.
 
 ## Proposed Prisma models
 
@@ -15,6 +15,7 @@ model User {
   passwordHash    String             @db.VarChar(255)
   name            String?
   emailVerifiedAt DateTime?
+  disabledAt      DateTime?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   journeys        Journey[]

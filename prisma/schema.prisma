@@ -8,11 +8,15 @@ datasource db {
 }
 
 model User {
-  id         String   @id @default(uuid())
-  authUserId String   @unique
-  name       String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id               String    @id @default(uuid())
+  legacyAuthUserId String?   @unique(map: "User_authUserId_key") @map("authUserId")
+  email            String?   @unique @db.VarChar(254)
+  passwordHash     String?   @db.VarChar(255)
+  emailVerifiedAt  DateTime?
+  disabledAt       DateTime?
+  name             String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   journeys Journey[]
 }

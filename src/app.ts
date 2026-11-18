@@ -3,9 +3,12 @@ import "dotenv/config";
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 
+import { authTrustProxy } from "./auth/index.js";
 import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { createShutdown } from "./lib/shutdown";
+import { requestErrorHandler } from "./middleware/request-error.middleware.js";
+import authRoutes from "./routes/auth.routes.js";
 import healthRoutes from "./routes/health.routes";
 import journeyRoutes from "./routes/journey.routes";
 import profileRoutes from "./routes/profile.routes";
@@ -58,6 +61,7 @@ const contactBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) =>
 };
 
 app.use(contactRoutePath, contactBodyErrorHandler);
+app.use("/api/v1/auth", authRoutes);
 app.use(express.json({ limit: "1mb" }));
 
 app.use("/api/v1/health", healthRoutes);
@@ -70,9 +74,14 @@ app.use((_req, res) => {
 	});
 });
 
-const server = app.listen(env.PORT, () => {
+app.use(requestErrorHandler);
+
+const reportListening = () => {
 	console.log(`Track Me API running on port ${env.PORT}`);
-});
+};
+const server = authTrustProxy
+	? app.listen(env.PORT, "127.0.0.1", reportListening)
+	: app.listen(env.PORT, reportListening);
 
 const shutdown = createShutdown(server, () => prisma.$disconnect());
 let shuttingDown = false;

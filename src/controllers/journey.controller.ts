@@ -30,26 +30,11 @@ const bulkJourneyPointsSchema = z.object({
 	points: z.array(journeyPointSchema).min(1),
 });
 
-async function findUserId(authUserId: string) {
-	const user = await prisma.user.findUnique({
-		where: {
-			authUserId,
-		},
-		select: {
-			id: true,
-		},
-	});
-
-	return user?.id;
-}
-
-async function journeyBelongsToUser(journeyId: string, authUserId: string) {
+async function journeyBelongsToUser(journeyId: string, userId: string) {
 	return prisma.journey.findFirst({
 		where: {
 			id: journeyId,
-			user: {
-				authUserId,
-			},
+			userId,
 		},
 		select: {
 			id: true,
@@ -59,13 +44,7 @@ async function journeyBelongsToUser(journeyId: string, authUserId: string) {
 
 export async function listJourneys(req: Request, res: Response) {
 	try {
-		const authUserId = req.supabaseUser!.id;
-
-		const userId = await findUserId(authUserId);
-
-		if (!userId) {
-			return res.json([]);
-		}
+		const userId = req.authAccount!.id;
 
 		const journeys = await prisma.journey.findMany({
 			where: {
@@ -88,15 +67,13 @@ export async function listJourneys(req: Request, res: Response) {
 
 export async function getJourney(req: Request, res: Response) {
 	try {
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
 		const journey = await prisma.journey.findFirst({
 			where: {
 				id: journeyId,
-				user: {
-					authUserId,
-				},
+				userId,
 			},
 			include: {
 				points: {
@@ -134,25 +111,11 @@ export async function createJourney(req: Request, res: Response) {
 			});
 		}
 
-		const authUserId = req.supabaseUser!.id;
-
-		const user = await prisma.user.upsert({
-			where: {
-				authUserId,
-			},
-			update: {},
-			create: {
-				authUserId,
-				name: null,
-			},
-			select: {
-				id: true,
-			},
-		});
+		const userId = req.authAccount!.id;
 
 		const journey = await prisma.journey.create({
 			data: {
-				userId: user.id,
+				userId,
 				name: validation.data.name,
 				startedAt: validation.data.startedAt,
 				finishedAt: validation.data.finishedAt,
@@ -181,10 +144,10 @@ export async function updateJourney(req: Request, res: Response) {
 			});
 		}
 
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({
@@ -195,6 +158,7 @@ export async function updateJourney(req: Request, res: Response) {
 		const updatedJourney = await prisma.journey.update({
 			where: {
 				id: journeyId,
+				userId,
 			},
 			data: validation.data,
 		});
@@ -211,10 +175,10 @@ export async function updateJourney(req: Request, res: Response) {
 
 export async function deleteJourney(req: Request, res: Response) {
 	try {
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({
@@ -225,6 +189,7 @@ export async function deleteJourney(req: Request, res: Response) {
 		await prisma.journey.delete({
 			where: {
 				id: journeyId,
+				userId,
 			},
 		});
 
@@ -240,10 +205,10 @@ export async function deleteJourney(req: Request, res: Response) {
 
 export async function listJourneyPoints(req: Request, res: Response) {
 	try {
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({
@@ -281,10 +246,10 @@ export async function createJourneyPoint(req: Request, res: Response) {
 			});
 		}
 
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({
@@ -320,10 +285,10 @@ export async function createJourneyPoints(req: Request, res: Response) {
 			});
 		}
 
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({
@@ -352,10 +317,10 @@ export async function createJourneyPoints(req: Request, res: Response) {
 
 export async function deleteJourneyPoints(req: Request, res: Response) {
 	try {
-		const authUserId = req.supabaseUser!.id;
+		const userId = req.authAccount!.id;
 		const journeyId = req.params.id as string;
 
-		const journey = await journeyBelongsToUser(journeyId, authUserId);
+		const journey = await journeyBelongsToUser(journeyId, userId);
 
 		if (!journey) {
 			return res.status(404).json({

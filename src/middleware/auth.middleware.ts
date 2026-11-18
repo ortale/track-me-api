@@ -1,70 +1,46 @@
-import { NextFunction, Request, Response } from "express";
-import { createClient } from "@supabase/supabase-js";
-import { env } from "../config/env";
-
-const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
-	auth: {
-		autoRefreshToken: false,
-		persistSession: false,
-		detectSessionInUrl: false,
-	},
-});
+import type { RequestHandler } from "express";
+import { accessTokens, auth } from "../auth/index.js";
+import type { Account } from "../auth/use-cases.js";
 
 declare global {
 	namespace Express {
 		interface Request {
-			supabaseUser?: {
-				id: string;
-				email?: string;
-			};
+			authAccount?: Account;
 		}
 	}
 }
 
-export async function requireAuth(
-	req: Request,
-	res: Response,
-	next: NextFunction,
-) {
+export const requireAuth: RequestHandler = async (req, res, next) => {
+	const token = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(
+		req.get("authorization") ?? "",
+	)?.[1];
+	let userId: string | undefined;
+	if (token) {
+		try {
+			userId = await accessTokens.verify(token);
+		} catch {
+			// Invalid tokens receive a uniform response without logging the token.
+		}
+	}
+	if (!userId) {
+		res.set("WWW-Authenticate", "Bearer")
+			.status(401)
+			.json({ message: "Unauthorized" });
+		return;
+	}
+
 	try {
-		const authorization = req.headers.authorization;
-
-		if (!authorization?.startsWith("Bearer ")) {
-			return res.status(401).json({
-				message: "Missing authorization token",
-			});
+		const account = await auth.me(userId);
+		if (!account) {
+			res.set("WWW-Authenticate", "Bearer")
+				.status(401)
+				.json({ message: "Unauthorized" });
+			return;
 		}
-
-		const token = authorization.substring("Bearer ".length).trim();
-
-		if (!token) {
-			return res.status(401).json({
-				message: "Missing authorization token",
-			});
-		}
-
-		const {
-			data: { user },
-			error,
-		} = await supabase.auth.getUser(token);
-
-		if (error || !user) {
-			return res.status(401).json({
-				message: "Invalid or expired authorization token",
-			});
-		}
-
-		req.supabaseUser = {
-			id: user.id,
-			email: user.email,
-		};
-
-		return next();
-	} catch (error) {
-		console.error("Authentication error:", error);
-
-		return res.status(401).json({
-			message: "Authentication failed",
-		});
+		req.authAccount = account;
+	} catch {
+		res.status(503).json({ message: "Authentication unavailable" });
+		return;
 	}
-}
+	next();
+};

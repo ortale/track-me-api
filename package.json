@@ -14,7 +14,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts",
+    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts test/access-tokens.test.ts test/auth-protection.test.ts",
     "test:mysql": "tsx --test test/mysql.integration.test.ts"
   },
   "keywords": [],
@@ -23,9 +23,12 @@
   "dependencies": {
     "@prisma/adapter-mariadb": "7.10.0",
     "@prisma/client": "^7.10.0",
-    "@supabase/supabase-js": "^2.117.2",
+    "argon2": "^0.45.2",
     "cors": "^2.8.6",
+    "dotenv": "^18.0.4",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.4",
+    "jose": "^6.2.17",
     "resend": "^6.5.0",
     "zod": "^4.6.5"
   },
@@ -33,7 +36,6 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.3",
-    "dotenv": "^18.0.4",
     "prettier": "^3.9.9",
     "prisma": "^7.10.0",
     "tsx": "^4.23.15",
