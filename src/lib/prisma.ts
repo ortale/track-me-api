@@ -1,11 +1,39 @@
-import { PrismaPg } from "@prisma/adapter-pg";
+import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { checkServerIdentity } from "node:tls";
+import { PrismaMariaDb } from "@prisma/adapter-mariadb";
 import { PrismaClient } from "../generated/prisma/client.js";
 import { env } from "../config/env.js";
 
-const adapter = new PrismaPg({
-	connectionString: env.DATABASE_URL,
+const url = new URL(env.DATABASE_URL);
+const host = url.hostname.replace(/^\[|\]$/g, "");
+const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(host);
+const tlsCaFile = env.MYSQL_TLS_CA_FILE;
+const transport =
+	isLoopback && !tlsCaFile
+		? { cachingRsaPublicKey: env.MYSQL_RSA_PUBLIC_KEY_FILE }
+		: {
+				ssl: {
+					rejectUnauthorized: true,
+					ca: tlsCaFile ? readFileSync(tlsCaFile) : undefined,
+					servername: isIP(host) ? undefined : host,
+					checkServerIdentity: (
+						_name: string,
+						certificate: Parameters<typeof checkServerIdentity>[1],
+					) => checkServerIdentity(host, certificate),
+				},
+			};
+
+const adapter = new PrismaMariaDb({
+	host,
+	port: url.port ? Number(url.port) : 3306,
+	user: decodeURIComponent(url.username),
+	password: decodeURIComponent(url.password),
+	database: decodeURIComponent(url.pathname.slice(1)),
+	connectionLimit: 5,
+	charset: "utf8mb4",
+	timezone: "+00:00",
+	...transport,
 });
 
-export const prisma = new PrismaClient({
-	adapter,
-});
+export const prisma = new PrismaClient({ adapter });

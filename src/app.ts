@@ -4,6 +4,8 @@ import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 
 import { env } from "./config/env";
+import { prisma } from "./lib/prisma";
+import { createShutdown } from "./lib/shutdown";
 import healthRoutes from "./routes/health.routes";
 import journeyRoutes from "./routes/journey.routes";
 import profileRoutes from "./routes/profile.routes";
@@ -72,15 +74,20 @@ const server = app.listen(env.PORT, () => {
 	console.log(`Track Me API running on port ${env.PORT}`);
 });
 
-const shutdown = async (signal: string) => {
-	console.log(`${signal} received. Shutting down...`);
+const shutdown = createShutdown(server, () => prisma.$disconnect());
+let shuttingDown = false;
 
-	server.close(async () => {
-		process.exit(0);
+const handleSignal = (signal: NodeJS.Signals) => {
+	if (shuttingDown) return;
+	shuttingDown = true;
+	console.log(`${signal} received. Shutting down...`);
+	void shutdown().catch(() => {
+		console.error("Failed to shut down cleanly.");
+		process.exitCode = 1;
 	});
 };
 
-process.on("SIGINT", () => void shutdown("SIGINT"));
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", handleSignal);
+process.on("SIGTERM", handleSignal);
 
 export { app };

@@ -2,13 +2,91 @@
 
 Node.js and TypeScript API for Track Me and the public portfolio contact form. The contact feature uses the existing Express, Zod and CORS stack; email delivery is handled by Resend.
 
-## Node.js runtime
-
-Use Node.js 22.12+ or 24.x. Node.js 24 LTS is recommended for Render. The package engine range is limited to these compatible release lines.
-
 ## Local development
 
-Install dependencies with `npm install`, then run `npm run dev`. Run `npm test` for TypeScript validation and contact endpoint tests, and `npm run build` to compile the API.
+Use Node.js 22.12+ or 24.x and Docker Compose v2. Copy `.env.example` to `.env`, set distinct local MySQL app and root passwords, update `DATABASE_URL`, and fill in the Supabase settings for authenticated routes. Use the same app credentials in both places. Percent-encode the username and password inside the URL if they contain reserved characters. Use a plain TCP URL of the form `mysql://user:password@host:port/database` for this local setup. Keep `.env` private.
+
+```sh
+npm ci
+docker compose up -d --wait mysql
+mkdir -p .mysql
+docker compose cp mysql:/var/lib/mysql/public_key.pem .mysql/public_key.pem
+npm run prisma:deploy
+npm run prisma:generate
+npm run dev
+```
+
+The API listens on port 3000 by default. The development database listens on `127.0.0.1:3306`. If that port is occupied, change `MYSQL_PORT` and the URL port together. Compose uses a persistent named volume. The MySQL image applies its initialization credentials when it creates the data directory. To change credentials for an existing volume, change the MySQL accounts directly or recreate a disposable volume.
+
+### Local MySQL RSA key provisioning and rotation
+
+MySQL keeps its default `caching_sha2_password` authentication. The app pins the public half of the key pair MySQL uses for full password authentication. Run the copy command above from the same local Compose project that publishes the database port in `DATABASE_URL`. You can check the port and compare the copied bytes with the file in that service:
+
+```sh
+docker compose port mysql 3306
+docker compose exec -T mysql cat /var/lib/mysql/public_key.pem | cmp - .mysql/public_key.pem
+```
+
+Copy only the server's public key through the local Docker CLI. The private key stays in the MySQL volume. Never generate a separate client-side RSA key or accept a key offered by an unverified TCP endpoint. When replacing the volume or rotating the server key pair, start MySQL with the new pair, repeat the copy and comparison, then run the cold-cache test below. Keep this RSA-only TCP configuration on loopback because it protects the password exchange but leaves queries unencrypted.
+
+For non-loopback database hosts, the app requires TLS and verifies the certificate chain and hostname. Set `MYSQL_TLS_CA_FILE` for a private CA, or leave it empty to use Node's default CA trust. Setting the CA file also selects verified TLS on loopback. Use a database hostname that matches the certificate. The Prisma CLI config also enforces `sslaccept=strict` for non-loopback database and shadow URLs. Add Prisma's `sslcert` URL option when the CLI needs a private CA. Keep TLS and RSA key material out of Git.
+
+The database and driver use UTF8MB4. Prisma stores timestamps as `DATETIME(3)`, with UTC on both the driver sessions and the server clock. Send ISO 8601 timestamps with a UTC indicator or explicit offset to avoid local-time ambiguity. Compose caps the container at 1 GiB, with a 256 MiB InnoDB buffer pool and at most 50 server connections. The health check authenticates over TCP using the container's CA. Each API process caps its pool at five connections. For a future VPS deployment, omit the database port mapping and use a private network or same-host loopback access.
+
+### Prisma migrations
+
+Use `npm run prisma:deploy` to apply checked-in migrations to an empty MySQL database and `npx prisma migrate status` to check migration history.
+
+To author migrations, provision a separate local shadow database once. With the example account name, open `docker compose exec mysql mysql -u root -p`, enter the local root password at the prompt, and run:
+
+```sql
+CREATE DATABASE track_me_shadow CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+GRANT ALL PRIVILEGES ON track_me_shadow.* TO 'track_me'@'%';
+```
+
+Point `SHADOW_DATABASE_URL` at `track_me_shadow` using the app credentials. Prisma clears the shadow schema when replaying migrations. Give it a dedicated database. After changing the Prisma schema, run `npm run prisma:migrate -- --name describe_change`, then `npm run prisma:generate`. Generate the client after a clean checkout before running TypeScript or starting the app.
+
+### Tests and build
+
+```sh
+npm run typecheck
+npx prisma validate
+npm test
+npm run build
+```
+
+The automated tests cover the public contact endpoint and HTTP shutdown, including request draining and timeout behavior. For the database integration test, create a disposable local database ending in `_test` and a separate password-protected account. Use the local MySQL root prompt and substitute a new test password for the placeholder:
+
+```sql
+CREATE DATABASE track_me_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'track_me_test_runner'@'%' IDENTIFIED WITH caching_sha2_password BY 'YOUR_TEST_PASSWORD';
+GRANT ALL PRIVILEGES ON track_me_test.* TO 'track_me_test_runner'@'%';
+```
+
+Set `MYSQL_TEST_DATABASE_URL` in your shell to the test account's database URL using the published loopback port, then run:
+
+```sh
+DATABASE_URL="$MYSQL_TEST_DATABASE_URL" npm run prisma:deploy
+npm run test:mysql
+```
+
+For the cold-cache regression, run the following command from the repository root against your local development Compose service. It restarts MySQL and waits for the health check before creating a fresh Prisma connection. The test account must differ from the health-check account so the probe cannot warm the test account's cache.
+
+```sh
+MYSQL_TEST_RESTART_COMPOSE=1 npm run test:mysql
+```
+
+The integration test uses the application’s Prisma client and checks password authentication, journey operations, millisecond UTC round trips, Unicode, ownership queries, foreign keys and cascades. Keep other clients that use the test account disconnected during the restart.
+
+### Reset a disposable local database
+
+`npx prisma migrate reset` deletes data in the database selected by `DATABASE_URL` and reapplies checked-in migrations. Check that the URL points at your disposable local database before confirming. Run `npm run prisma:generate` afterward.
+
+To wipe the whole Compose database volume, including manual shadow and test schemas, run `docker compose down --volumes`. Then repeat the local startup and migration steps.
+
+## Database cutover and authentication
+
+Phase 1A starts with a fresh MySQL schema. Switch PostgreSQL connection strings to MySQL and apply the new baseline. Existing PostgreSQL migration history and data are outside this cutover. The HTTP routes and Supabase bearer-token contract continue to work as before. See [the Phase 1B authentication proposal](docs/phase-1b-auth.md).
 
 ## Portfolio contact endpoint
 

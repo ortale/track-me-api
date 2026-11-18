@@ -10,6 +10,8 @@ dist/
 !.env.example
 
 # Prisma
+/src/generated/prisma/
+/.mysql/
 prisma/*.db
 prisma/*.db-journal
 
