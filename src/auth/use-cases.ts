@@ -1,3 +1,10 @@
+import type {
+	DeviceSession,
+	RefreshTokenCodec,
+	SessionIdentity,
+	TokenDigest,
+} from "./sessions.js";
+
 export interface Account {
 	id: string;
 	email: string;
@@ -12,7 +19,23 @@ export interface AccountRepository {
 	findCredentials(
 		email: string,
 	): Promise<{ id: string; passwordHash: string | null } | null>;
-	findAccount(id: string): Promise<Account | null>;
+}
+
+export interface SessionRepository {
+	start(
+		userId: string,
+		deviceName: string | undefined,
+		digest: TokenDigest,
+	): Promise<SessionIdentity | null>;
+	rotate(
+		digest: TokenDigest,
+		successorDigest: TokenDigest,
+	): Promise<SessionIdentity | null>;
+	logout(digest: TokenDigest): Promise<void>;
+	endAll(actor: SessionIdentity): Promise<boolean>;
+	end(actor: SessionIdentity, sessionId: string): Promise<boolean | null>;
+	list(userId: string): Promise<DeviceSession[]>;
+	findAccount(identity: SessionIdentity): Promise<Account | null>;
 }
 
 interface PasswordHasher {
@@ -21,27 +44,54 @@ interface PasswordHasher {
 }
 
 interface AccessTokenSigner {
-	sign(userId: string): Promise<string>;
+	sign(identity: SessionIdentity): Promise<string>;
 }
 
 export function createAuthUseCases(
 	accounts: AccountRepository,
 	passwords: PasswordHasher,
 	tokens: AccessTokenSigner,
+	sessions: SessionRepository,
+	refreshTokens: RefreshTokenCodec,
 ) {
+	async function issue(identity: SessionIdentity, refreshToken: string) {
+		return { accessToken: await tokens.sign(identity), refreshToken };
+	}
+
 	return {
 		async register(email: string, password: string) {
 			const passwordHash = await passwords.hash(password);
 			await accounts.create(email, passwordHash);
 		},
-		async login(email: string, password: string) {
+		async login(email: string, password: string, deviceName?: string) {
 			const credentials = await accounts.findCredentials(email);
 			const valid = await passwords.verify(
 				password,
 				credentials?.passwordHash ?? null,
 			);
-			return credentials && valid ? tokens.sign(credentials.id) : null;
+			if (!credentials || !valid) return null;
+
+			const { token, digest } = refreshTokens.generate();
+			const session = await sessions.start(
+				credentials.id,
+				deviceName,
+				digest,
+			);
+			return session ? issue(session, token) : null;
 		},
-		me: (userId: string) => accounts.findAccount(userId),
+		async refresh(refreshToken: string) {
+			const successor = refreshTokens.generate();
+			const session = await sessions.rotate(
+				refreshTokens.digest(refreshToken),
+				successor.digest,
+			);
+			return session ? issue(session, successor.token) : null;
+		},
+		logout: (token: string) => sessions.logout(refreshTokens.digest(token)),
+		logoutAll: (actor: SessionIdentity) => sessions.endAll(actor),
+		listSessions: (userId: string) => sessions.list(userId),
+		revokeSession: (actor: SessionIdentity, sessionId: string) =>
+			sessions.end(actor, sessionId),
+		me: (identity: SessionIdentity) => sessions.findAccount(identity),
 	};
 }

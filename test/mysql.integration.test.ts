@@ -4,7 +4,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import test from "node:test";
+import test, { before } from "node:test";
+import { decodeJwt } from "jose";
 
 function restartComposeDatabase(url: URL) {
 	const endpoint =
@@ -62,7 +63,9 @@ function restartComposeDatabase(url: URL) {
 	);
 }
 
-test("A fresh password-authenticated MySQL connection preserves journey data and constraints", async () => {
+const restartCompose = process.env.MYSQL_TEST_RESTART_COMPOSE === "1";
+
+before(() => {
 	const testUrl = process.env.MYSQL_TEST_DATABASE_URL;
 	assert.ok(
 		testUrl,
@@ -78,13 +81,22 @@ test("A fresh password-authenticated MySQL connection preserves journey data and
 			!url.search,
 		"Use a password-protected loopback MySQL database with a name ending in _test",
 	);
-	const restartCompose = process.env.MYSQL_TEST_RESTART_COMPOSE === "1";
 	if (restartCompose) {
 		restartComposeDatabase(url);
 		process.env.MYSQL_TLS_CA_FILE = "";
 	}
 	process.env.DATABASE_URL = testUrl;
 
+	process.env.JWT_ISSUER = "track-me-integration";
+	process.env.JWT_AUDIENCE = "track-me-integration-api";
+	process.env.JWT_ACTIVE_KEY_ID = "test-key";
+	process.env.JWT_KEYS = JSON.stringify({
+		"test-key": randomBytes(32).toString("base64"),
+	});
+	process.env.AUTH_TRUST_PROXY = "false";
+});
+
+test("A fresh password-authenticated MySQL connection preserves journey data and constraints", async () => {
 	const { prisma } = await import("../src/lib/prisma.js");
 	const email = `${randomUUID()}@example.test`;
 	const otherEmail = `${randomUUID()}@example.test`;
@@ -201,13 +213,6 @@ test("A fresh password-authenticated MySQL connection preserves journey data and
 });
 
 test("local registration, JWT authentication and journey isolation use MySQL", async () => {
-	process.env.JWT_ISSUER = "track-me-integration";
-	process.env.JWT_AUDIENCE = "track-me-integration-api";
-	process.env.JWT_ACTIVE_KEY_ID = "test-key";
-	process.env.JWT_KEYS = JSON.stringify({
-		"test-key": randomBytes(32).toString("base64"),
-	});
-	process.env.AUTH_TRUST_PROXY = "false";
 	const { prisma } = await import("../src/lib/prisma.js");
 	const { default: authRoutes } =
 		await import("../src/routes/auth.routes.js");
@@ -344,15 +349,18 @@ test("local registration, JWT authentication and journey isolation use MySQL", a
 			assert.equal(response.status, 200);
 			const data = (await response.json()) as {
 				accessToken: string;
+				refreshToken: string;
 				tokenType: string;
 				expiresIn: number;
 			};
 			assert.equal(data.tokenType, "Bearer");
 			assert.equal(data.expiresIn, 900);
-			return data.accessToken;
+			return data;
 		};
-		const ownerToken = await getToken(ownerEmail.toUpperCase());
-		const otherToken = await getToken(otherEmail);
+		const { accessToken: ownerToken, refreshToken: ownerRefresh } =
+			await getToken(ownerEmail.toUpperCase());
+		const { accessToken: otherToken, refreshToken: otherRefresh } =
+			await getToken(otherEmail);
 		const me = await request("/auth/me", "GET", undefined, ownerToken);
 		assert.equal(me.status, 200);
 		const account = (await me.json()) as Record<string, unknown>;
@@ -422,6 +430,14 @@ test("local registration, JWT authentication and journey isolation use MySQL", a
 				401,
 			);
 		}
+		assert.equal(
+			(
+				await request("/auth/refresh", "POST", {
+					refreshToken: otherRefresh,
+				})
+			).status,
+			401,
+		);
 		const disabledLogin = await request("/auth/login", "POST", {
 			email: otherEmail,
 			password,
@@ -439,6 +455,18 @@ test("local registration, JWT authentication and journey isolation use MySQL", a
 				401,
 			);
 		}
+		assert.equal(
+			(
+				await request("/auth/refresh", "POST", {
+					refreshToken: ownerRefresh,
+				})
+			).status,
+			401,
+		);
+		assert.equal(
+			await prisma.authSession.count({ where: { userId: owner.id } }),
+			0,
+		);
 
 		for (let i = 0; i < 9; i++) {
 			assert.equal(
@@ -465,6 +493,585 @@ test("local registration, JWT authentication and journey isolation use MySQL", a
 		try {
 			await prisma.user.deleteMany({
 				where: { email: { in: [ownerEmail, otherEmail] } },
+			});
+		} finally {
+			await prisma.$disconnect();
+		}
+	}
+});
+
+interface IssuedTokens {
+	accessToken: string;
+	refreshToken: string;
+}
+
+test("device sessions rotate, revoke and enforce ownership and expiry", async (t) => {
+	const { prisma, createPrismaClient } = await import("../src/lib/prisma.js");
+	const { default: authRoutes } =
+		await import("../src/routes/auth.routes.js");
+	const { passwords } = await import("../src/auth/passwords.js");
+	const { accessTokens } = await import("../src/auth/index.js");
+	const { refreshTokens } = await import("../src/auth/refresh-tokens.js");
+	const { prismaSessions, createPrismaSessions } =
+		await import("../src/auth/prisma-sessions.js");
+
+	const app = express();
+	app.use((req, res, next) => {
+		if (
+			req.path === "/auth/refresh" &&
+			req.get("x-test-drop-response") === "yes"
+		) {
+			const send = res.json.bind(res);
+			res.json = (body) => {
+				if (res.statusCode !== 200) return send(body);
+				res.socket!.destroy();
+				return res;
+			};
+		}
+		next();
+	});
+	app.use("/auth", authRoutes);
+	const server = app.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/auth`;
+	const request = (
+		method: string,
+		path: string,
+		body?: object,
+		token?: string,
+	) =>
+		fetch(base + path, {
+			method,
+			headers: {
+				...(token ? { Authorization: `Bearer ${token}` } : {}),
+				...(body ? { "Content-Type": "application/json" } : {}),
+			},
+			body: body && JSON.stringify(body),
+		});
+
+	const email = `${randomUUID()}@example.test`;
+	const otherEmail = `${randomUUID()}@example.test`;
+	const password = "integration-only device password";
+	const dayMs = 86_400_000;
+	const sessionId = (tokens: IssuedTokens) =>
+		decodeJwt(tokens.accessToken).sid as string;
+	const login = async (deviceName: string, address = email) => {
+		const response = await request("POST", "/login", {
+			email: address,
+			password,
+			deviceName,
+		});
+		assert.equal(response.status, 200);
+		const tokens = (await response.json()) as IssuedTokens;
+		assert.match(tokens.refreshToken, /^[A-Za-z0-9_-]{43}$/);
+		assert.equal(response.headers.get("cache-control"), "no-store");
+		return tokens;
+	};
+	const seedDevice = async (userId: string, deviceName: string) => {
+		const { token, digest } = refreshTokens.generate();
+		const identity = await prismaSessions.start(userId, deviceName, digest);
+		assert.ok(identity);
+		return {
+			accessToken: await accessTokens.sign(identity),
+			refreshToken: token,
+		};
+	};
+
+	const refresh = (refreshToken: string) =>
+		request("POST", "/refresh", { refreshToken });
+	const me = (tokens: IssuedTokens) =>
+		request("GET", "/me", undefined, tokens.accessToken);
+	const denyRefresh = async (token: string) => {
+		const response = await refresh(token);
+		assert.equal(response.status, 401);
+		assert.deepEqual(await response.json(), {
+			message: "Invalid refresh token",
+		});
+	};
+
+	try {
+		const passwordHash = await passwords.hash(password);
+		const user = await prisma.user.create({
+			data: { email, passwordHash },
+		});
+		await prisma.user.create({ data: { email: otherEmail, passwordHash } });
+		const phone = await login("Phone");
+		const tablet = await login("Tablet");
+		const foreign = await login("Foreign", otherEmail);
+
+		await t.test(
+			"login stores only digests and lists only the caller's devices",
+			async () => {
+				assert.equal((await request("GET", "/sessions")).status, 401);
+				const session = await prisma.authSession.findUniqueOrThrow({
+					where: { id: sessionId(phone) },
+					include: { refreshTokens: true },
+				});
+				assert.equal(session.userId, user.id);
+				assert.equal(session.deviceName, "Phone");
+				assert.equal(
+					session.inactiveExpiresAt.getTime() -
+						session.createdAt.getTime(),
+					30 * dayMs,
+				);
+				assert.equal(
+					session.absoluteExpiresAt.getTime() -
+						session.createdAt.getTime(),
+					90 * dayMs,
+				);
+				assert.equal(session.refreshTokens.length, 1);
+				assert.deepEqual(
+					Buffer.from(session.refreshTokens[0]!.digest),
+					Buffer.from(refreshTokens.digest(phone.refreshToken)),
+				);
+				const response = await request(
+					"GET",
+					"/sessions",
+					undefined,
+					phone.accessToken,
+				);
+				assert.equal(response.status, 200);
+				const sessions = (await response.json()) as {
+					id: string;
+					current: boolean;
+					deviceName: string;
+				}[];
+				assert.deepEqual(
+					new Set(sessions.map(({ id }) => id)),
+					new Set([sessionId(phone), sessionId(tablet)]),
+				);
+				assert.equal(
+					sessions.find(({ current }) => current)?.id,
+					sessionId(phone),
+				);
+				assert.deepEqual(Object.keys(sessions[0]!).sort(), [
+					"absoluteExpiresAt",
+					"createdAt",
+					"current",
+					"deviceName",
+					"id",
+					"inactiveExpiresAt",
+					"lastActivityAt",
+				]);
+				const [header, , signature] = phone.accessToken.split(".");
+				const modified = Buffer.from(
+					JSON.stringify({
+						...decodeJwt(phone.accessToken),
+						sid: sessionId(tablet),
+					}),
+				).toString("base64url");
+				assert.equal(
+					(
+						await request(
+							"GET",
+							"/me",
+							undefined,
+							`${header}.${modified}.${signature}`,
+						)
+					).status,
+					401,
+				);
+				const forgedPair = await accessTokens.sign({
+					userId: user.id,
+					sessionId: sessionId(foreign),
+				});
+				assert.equal(
+					(await request("GET", "/me", undefined, forgedPair)).status,
+					401,
+				);
+				for (const id of [sessionId(foreign), randomUUID()]) {
+					const denied = await request(
+						"DELETE",
+						"/sessions/" + id,
+						undefined,
+						phone.accessToken,
+					);
+					assert.equal(denied.status, 404);
+					assert.deepEqual(await denied.json(), {
+						message: "Session not found",
+					});
+				}
+				assert.equal((await me(foreign)).status, 200);
+			},
+		);
+
+		await t.test(
+			"successful rotation retains history and replay revokes only that family",
+			async () => {
+				await denyRefresh("malformed");
+				await denyRefresh(refreshTokens.generate().token);
+				const response = await refresh(phone.refreshToken);
+				assert.equal(response.status, 200);
+				const next = (await response.json()) as IssuedTokens;
+				assert.notEqual(next.refreshToken, phone.refreshToken);
+				assert.equal(sessionId(next), sessionId(phone));
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: { sessionId: sessionId(phone) },
+					}),
+					2,
+				);
+				assert.equal((await me(next)).status, 200);
+				const replay = await request(
+					"POST",
+					"/refresh",
+					{ refreshToken: phone.refreshToken },
+					tablet.accessToken,
+				);
+				assert.equal(replay.status, 401);
+				assert.deepEqual(await replay.json(), {
+					message: "Invalid refresh token",
+				});
+				assert.equal((await me(phone)).status, 401);
+				assert.equal((await me(next)).status, 401);
+				await denyRefresh(next.refreshToken);
+				assert.equal((await me(tablet)).status, 200);
+			},
+		);
+
+		await t.test(
+			"simultaneous refreshes commit at most one successor before revoking the family",
+			async () => {
+				const device = await login("Concurrent");
+				const responses = await Promise.all([
+					refresh(device.refreshToken),
+					refresh(device.refreshToken),
+				]);
+				assert.deepEqual(
+					responses.map(({ status }) => status).sort(),
+					[200, 401],
+				);
+				const winner = (await responses
+					.find(({ status }) => status === 200)!
+					.json()) as IssuedTokens;
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: { sessionId: sessionId(device) },
+					}),
+					2,
+				);
+				await denyRefresh(winner.refreshToken);
+				assert.equal((await me(winner)).status, 401);
+			},
+		);
+
+		await t.test(
+			"independent MySQL pools serialize rotation and a stale actor cannot revoke other sessions",
+			async () => {
+				const digest = refreshTokens.generate().digest;
+				const identity = await prismaSessions.start(
+					user.id,
+					"Independent pools",
+					digest,
+				);
+				assert.ok(identity);
+				const first = createPrismaClient();
+				const second = createPrismaClient();
+				try {
+					const ids = await Promise.all(
+						[first, second].map(
+							(db) =>
+								db.$queryRaw<
+									{ id: bigint }[]
+								>`SELECT CONNECTION_ID() AS id`,
+						),
+					);
+					assert.notEqual(ids[0]?.[0]?.id, ids[1]?.[0]?.id);
+					const results = await Promise.all(
+						[first, second].map((db) =>
+							createPrismaSessions(db).rotate(
+								digest,
+								refreshTokens.generate().digest,
+							),
+						),
+					);
+					assert.equal(results.filter(Boolean).length, 1);
+					assert.equal(
+						await prisma.refreshToken.count({
+							where: { sessionId: identity.sessionId },
+						}),
+						2,
+					);
+					assert.ok(
+						(
+							await prisma.authSession.findUniqueOrThrow({
+								where: { id: identity.sessionId },
+							})
+						).revokedAt,
+					);
+					assert.equal(await prismaSessions.endAll(identity), false);
+					assert.equal(
+						await prismaSessions.end(identity, sessionId(tablet)),
+						null,
+					);
+					assert.equal((await me(tablet)).status, 200);
+					assert.equal((await me(foreign)).status, 200);
+				} finally {
+					await Promise.all([
+						first.$disconnect(),
+						second.$disconnect(),
+					]);
+				}
+			},
+		);
+
+		await t.test(
+			"a retry after a committed refresh response is lost revokes only its family",
+			async () => {
+				const device = await seedDevice(user.id, "Lost response");
+				const response = fetch(base + "/refresh", {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						"x-test-drop-response": "yes",
+					},
+					body: JSON.stringify({ refreshToken: device.refreshToken }),
+				});
+				await assert.rejects(response, TypeError);
+				const id = sessionId(device);
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: { sessionId: id },
+					}),
+					2,
+				);
+				assert.equal(
+					(
+						await prisma.authSession.findUniqueOrThrow({
+							where: { id },
+						})
+					).revokedAt,
+					null,
+				);
+				await denyRefresh(device.refreshToken);
+				assert.equal((await me(device)).status, 401);
+				assert.equal((await me(tablet)).status, 200);
+				assert.equal((await me(foreign)).status, 200);
+			},
+		);
+
+		await t.test(
+			"replaying history after session expiry is denied without recording a new revocation",
+			async () => {
+				const device = await seedDevice(user.id, "Expired replay");
+				const response = await refresh(device.refreshToken);
+				assert.equal(response.status, 200);
+				const successor = (await response.json()) as IssuedTokens;
+				const id = sessionId(device);
+				await prisma.authSession.update({
+					where: { id },
+					data: { absoluteExpiresAt: new Date(0) },
+				});
+				await denyRefresh(device.refreshToken);
+				assert.equal(
+					(
+						await prisma.authSession.findUniqueOrThrow({
+							where: { id },
+						})
+					).revokedAt,
+					null,
+				);
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: { sessionId: id },
+					}),
+					2,
+				);
+				assert.equal((await me(successor)).status, 401);
+				assert.equal((await me(tablet)).status, 200);
+			},
+		);
+
+		await t.test(
+			"a database insert failure rolls back rotation, and expiry never extends beyond 90 days",
+			async () => {
+				const device = await login("Expiry");
+				const digest = refreshTokens.digest(device.refreshToken);
+				const id = sessionId(device);
+				const original = await prisma.authSession.findUniqueOrThrow({
+					where: { id },
+				});
+				await assert.rejects(prismaSessions.rotate(digest, digest), {
+					code: "P2002",
+				});
+				assert.deepEqual(
+					await prisma.authSession.findUniqueOrThrow({
+						where: { id },
+					}),
+					original,
+				);
+				assert.equal(
+					(
+						await prisma.refreshToken.findUniqueOrThrow({
+							where: { digest },
+						})
+					).rotatedAt,
+					null,
+				);
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: { sessionId: id },
+					}),
+					1,
+				);
+
+				const deadline = new Date(Date.now() + 60_000);
+				await prisma.authSession.update({
+					where: { id },
+					data: { absoluteExpiresAt: deadline },
+				});
+				const response = await refresh(device.refreshToken);
+				assert.equal(response.status, 200);
+				const next = (await response.json()) as IssuedTokens;
+				const updated = await prisma.authSession.findUniqueOrThrow({
+					where: { id },
+				});
+				assert.equal(
+					updated.absoluteExpiresAt.getTime(),
+					deadline.getTime(),
+				);
+				assert.equal(
+					updated.inactiveExpiresAt.getTime(),
+					deadline.getTime(),
+				);
+				assert.equal(
+					(
+						await prisma.refreshToken.findUniqueOrThrow({
+							where: {
+								digest: refreshTokens.digest(next.refreshToken),
+							},
+						})
+					).expiresAt.getTime(),
+					deadline.getTime(),
+				);
+
+				await prisma.authSession.update({
+					where: { id },
+					data: { absoluteExpiresAt: new Date(0) },
+				});
+				await denyRefresh(next.refreshToken);
+				assert.equal((await me(next)).status, 401);
+
+				const idle = await login("Idle");
+				await prisma.refreshToken.update({
+					where: { digest: refreshTokens.digest(idle.refreshToken) },
+					data: { expiresAt: new Date(0) },
+				});
+				await denyRefresh(idle.refreshToken);
+				assert.equal((await me(idle)).status, 200);
+				await prisma.authSession.update({
+					where: { id: sessionId(idle) },
+					data: { inactiveExpiresAt: new Date(0) },
+				});
+				await denyRefresh(idle.refreshToken);
+				assert.equal((await me(idle)).status, 401);
+			},
+		);
+
+		await t.test(
+			"device logout, session removal and logout-all invalidate both credentials",
+			async () => {
+				const response = await refresh(tablet.refreshToken);
+				assert.equal(response.status, 200);
+				const currentTablet = (await response.json()) as IssuedTokens;
+				assert.equal(
+					(
+						await request("POST", "/logout", {
+							refreshToken: tablet.refreshToken,
+						})
+					).status,
+					204,
+				);
+				assert.equal(
+					(
+						await request("POST", "/logout", {
+							refreshToken: tablet.refreshToken,
+						})
+					).status,
+					204,
+				);
+				assert.equal((await me(tablet)).status, 401);
+				await denyRefresh(tablet.refreshToken);
+				assert.equal((await me(currentTablet)).status, 401);
+				await denyRefresh(currentTablet.refreshToken);
+
+				const caller = await login("Desktop");
+				const removed = await login("Watch");
+				const remaining = await login("Laptop");
+				assert.equal(
+					(
+						await request(
+							"DELETE",
+							"/sessions/" + sessionId(removed),
+							undefined,
+							caller.accessToken,
+						)
+					).status,
+					204,
+				);
+				assert.equal((await me(removed)).status, 401);
+				await denyRefresh(removed.refreshToken);
+				assert.equal(
+					(
+						await request(
+							"POST",
+							"/logout-all",
+							{},
+							caller.accessToken,
+						)
+					).status,
+					204,
+				);
+				assert.equal(
+					(
+						await request(
+							"POST",
+							"/logout-all",
+							{},
+							caller.accessToken,
+						)
+					).status,
+					401,
+				);
+				for (const tokens of [caller, remaining]) {
+					assert.equal((await me(tokens)).status, 401);
+					await denyRefresh(tokens.refreshToken);
+				}
+				assert.equal((await me(foreign)).status, 200);
+			},
+		);
+		await t.test(
+			"refresh and logout requests are independently rate limited",
+			async () => {
+				for (const path of ["/refresh", "/logout"]) {
+					const limit = path === "/refresh" ? 60 : 30;
+					let limited = false;
+					for (let attempt = 0; attempt <= limit; attempt++) {
+						const response = await request("POST", path, {
+							refreshToken: "malformed",
+						});
+						if (response.status === 429) {
+							assert.deepEqual(await response.json(), {
+								message: "Too many authentication requests",
+							});
+							limited = true;
+							break;
+						}
+						assert.equal(
+							response.status,
+							path === "/refresh" ? 401 : 400,
+						);
+						await response.text();
+					}
+					assert.equal(limited, true);
+				}
+			},
+		);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		try {
+			await prisma.user.deleteMany({
+				where: { email: { in: [email, otherEmail] } },
 			});
 		} finally {
 			await prisma.$disconnect();

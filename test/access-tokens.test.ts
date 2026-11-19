@@ -16,6 +16,8 @@ const keys = new Map([
 const issuer = "track-me-test";
 const audience = "track-me-test-api";
 const userId = randomUUID();
+const sessionId = randomUUID();
+const identity = { userId, sessionId };
 const active = createAccessTokens({
 	issuer,
 	audience,
@@ -24,14 +26,15 @@ const active = createAccessTokens({
 });
 
 test("access tokens contain minimal claims and support key rotation", async () => {
-	const token = await active.sign(userId);
-	assert.equal(await active.verify(token), userId);
+	const token = await active.sign(identity);
+	assert.deepEqual(await active.verify(token), identity);
 	const claims = decodeJwt(token);
 	assert.deepEqual(Object.keys(claims).sort(), [
 		"aud",
 		"exp",
 		"iat",
 		"iss",
+		"sid",
 		"sub",
 	]);
 	assert.equal(claims.exp! - claims.iat!, accessTokenLifetime);
@@ -42,8 +45,8 @@ test("access tokens contain minimal claims and support key rotation", async () =
 		activeKeyId: "old",
 		keys,
 	});
-	const oldToken = await old.sign(userId);
-	assert.equal(await active.verify(oldToken), userId);
+	const oldToken = await old.sign(identity);
+	assert.deepEqual(await active.verify(oldToken), identity);
 	const retired = createAccessTokens({
 		issuer,
 		audience,
@@ -67,7 +70,7 @@ function signed({
 	algorithm?: string;
 } = {}) {
 	const now = Math.floor(Date.now() / 1000);
-	return new SignJWT({})
+	return new SignJWT({ sid: sessionId })
 		.setProtectedHeader({ alg: algorithm, typ: "at+jwt", kid: "new" })
 		.setSubject(userId)
 		.setIssuer(issuer)
@@ -106,6 +109,7 @@ function withClaims(payload: JWTPayload, kid = "new") {
 		iss: issuer,
 		aud: audience,
 		sub: userId,
+		sid: sessionId,
 		iat: now,
 		exp: now + 60,
 		...payload,
@@ -147,4 +151,13 @@ test("noncanonical audiences, fractional timestamps and excessive lifetimes are 
 	]) {
 		await assert.rejects(active.verify(await withClaims(invalid)));
 	}
+});
+
+test("access tokens require a valid session ID", async () => {
+	await assert.rejects(active.verify(await withClaims({ sid: undefined })), {
+		code: "ERR_JWT_CLAIM_VALIDATION_FAILED",
+	});
+	await assert.rejects(
+		active.verify(await withClaims({ sid: "not-a-session" })),
+	);
 });

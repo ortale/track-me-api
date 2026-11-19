@@ -55,7 +55,7 @@ npm test
 npm run build
 ```
 
-The automated tests cover the public contact endpoint, HTTP shutdown, and JWT validation. The MySQL integration suite also checks registration, login, rate limits, and cross-user journey access. To run it, create a disposable local database ending in `_test` and a separate password-protected account. Use the local MySQL root prompt and substitute a new test password for the placeholder:
+The automated tests cover the public contact endpoint, HTTP shutdown, and JWT validation. The MySQL integration suite also checks registration, login, session rotation and rollback, rate limits, and cross-user access. To run it, create a disposable local database ending in `_test` and a separate password-protected account. Use the local MySQL root prompt and substitute a new test password for the placeholder:
 
 ```sql
 CREATE DATABASE track_me_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -90,11 +90,9 @@ Phase 1A starts with a fresh MySQL schema. Switch PostgreSQL connection strings 
 
 For local setup, generate each HS256 key with `openssl rand -base64 32`. Enter the result privately in the `JWT_KEYS` JSON object in `.env`, keyed by the ID in `JWT_ACTIVE_KEY_ID` (for example, `v1`). Keep issuer and audience consistent across API instances. The API validates the key ring on startup. To rotate, distribute the new key to all instances before switching the active ID. Keep the previous key available for verification for at least 15 minutes after its last issuance. Every holder of an HS256 key can sign tokens, so keep the ring restricted to trusted API instances.
 
-| Endpoint                     | Behavior                                                                                                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/v1/auth/register` | Accepts `email` and a 15–128 character `password`. Returns the same `202` response for new and duplicate email addresses.                                 |
-| `POST /api/v1/auth/login`    | Accepts `email` and `password`. On success returns `accessToken`, `tokenType`, and `expiresIn` (900 seconds). Invalid credentials return a generic `401`. |
-| `GET /api/v1/auth/me`        | Requires a bearer token and returns the current account, including `emailVerifiedAt`.                                                                     |
+Login issues a 15-minute access token and an opaque refresh token for a device session. Sessions expire after 30 days without refresh or 90 days after login. Refresh rotates the token, and reuse of a rotated token within its lifetime revokes the device's session. Logout, device removal, and logout-all invalidate the affected access and refresh tokens. Clients upgrading from Phase 1B.1 must sign in again.
+
+See the [authentication API reference](docs/auth-api.md) for endpoints, errors, concurrent refresh behavior, and mobile storage.
 
 Email addresses are trimmed and lowercased. Email verification delivery is a later phase, so local accounts begin unverified and can log in. A non-null `disabledAt` blocks login and protected requests. Duplicate registrations leave existing accounts unchanged and return the same status and body as new registrations. The ability to sign in after registering still reveals whether a submitted address was newly claimed.
 
@@ -102,7 +100,7 @@ Registration and login use 15-minute IP and normalized-email quotas. Each in-mem
 
 Auth rate limits use the socket peer by default. Enable `AUTH_TRUST_PROXY=true` only behind a single, same-host Caddy or Nginx instance. In this mode the API binds to `127.0.0.1` and uses a single valid `X-Forwarded-For` address only from a loopback socket. Configure the proxy to overwrite the header with the peer address rather than append incoming values. In a Caddy `reverse_proxy` block use `header_up X-Forwarded-For {remote_host}`. In a direct-edge Nginx location use `proxy_set_header X-Forwarded-For $remote_addr;`. For a CDN or multiple proxy hops, review the trust chain separately before enabling forwarded-IP limits.
 
-See [the Phase 1B authentication proposal](docs/phase-1b-auth.md) for later session and recovery work.
+The session and token tables are indexed for expiry checks. There is no background cleanup job for expired rows. See [the Phase 1B authentication proposal](docs/phase-1b-auth.md) for later account recovery work.
 
 ## Portfolio contact endpoint
 

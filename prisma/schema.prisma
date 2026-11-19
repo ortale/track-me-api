@@ -18,7 +18,35 @@ model User {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
-  journeys Journey[]
+  journeys     Journey[]
+  authSessions AuthSession[]
+}
+
+model AuthSession {
+  id                String         @id @default(uuid())
+  userId            String
+  deviceName        String?        @db.VarChar(100)
+  createdAt         DateTime
+  lastActivityAt    DateTime
+  inactiveExpiresAt DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  user              User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens     RefreshToken[]
+
+  @@index([userId, revokedAt, inactiveExpiresAt])
+}
+
+model RefreshToken {
+  digest    Bytes       @id @db.Binary(32)
+  sessionId String
+  issuedAt  DateTime
+  expiresAt DateTime
+  rotatedAt DateTime?
+  session   AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([expiresAt])
 }
 
 model Journey {

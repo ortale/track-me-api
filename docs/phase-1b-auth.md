@@ -2,7 +2,7 @@
 
 Phase 1B.1 replaces Supabase middleware with local access-token verification. Registration creates local accounts, profiles use the local account ID, and journeys are scoped to `Journey.userId`. The Supabase SDK and environment settings are gone. The historical `authUserId` column remains as nullable `legacyAuthUserId` to preserve the old identity mapping. A later legacy-account cutover can remove it after resolving ownership.
 
-This proposal describes the eventual schema once legacy accounts are resolved, plus the future refresh, verification, and password-reset flows. Phase 1B.1 access tokens contain no session claim because refresh sessions are a later stage.
+Phase 1B.2 implements device sessions and refresh rotation. See the [authentication API reference](auth-api.md) for the shipped contract. The model sketch below covers future account recovery and email verification. The implemented `AuthSession` and `RefreshToken` models live in the Prisma schema.
 
 ## Proposed Prisma models
 
@@ -19,35 +19,8 @@ model User {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   journeys        Journey[]
-  sessions        RefreshSession[]
+  authSessions    AuthSession[]
   actionTokens    AccountActionToken[]
-}
-
-model RefreshSession {
-  id          String         @id @default(uuid())
-  userId      String
-  deviceLabel String?        @db.VarChar(120)
-  createdAt   DateTime       @default(now())
-  lastUsedAt  DateTime       @default(now())
-  expiresAt   DateTime
-  revokedAt   DateTime?
-  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokens      RefreshToken[]
-
-  @@index([userId])
-  @@index([expiresAt])
-}
-
-model RefreshToken {
-  id         String         @id @default(uuid())
-  sessionId  String
-  tokenHash  Bytes          @unique @db.Binary(32)
-  createdAt  DateTime       @default(now())
-  expiresAt  DateTime
-  consumedAt DateTime?
-  session    RefreshSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-
-  @@index([sessionId])
 }
 
 enum AccountActionPurpose {
@@ -73,11 +46,7 @@ model AccountActionToken {
 
 ## Device sessions and refresh rotation
 
-Create a `RefreshSession` per device login. Its ID identifies the token family. A device label is display metadata. Support listing sessions, revoking one session on logout, and revoking all sessions after a password reset. Set an absolute lifetime for the session and a shorter inactivity lifetime for refresh tokens.
-
-Issue high-entropy opaque tokens and store only SHA-256 digests. To refresh, lock the session row in a transaction, then re-read the presented token and session under that lock. Check revocation and expiry. Consume the current token, insert its successor, and update `lastUsedAt` in the same transaction. Return the new credentials only after commit. Serialize refreshes per device in the client to avoid legitimate concurrent attempts.
-
-Keep consumed digests until the token family can no longer be used. If a consumed token is replayed while the family is active, revoke that entire family in the transaction, commit the revocation, then return an authentication error. This policy treats a lost refresh response or duplicate concurrent request as replay and requires that device to sign in again. Other device sessions remain valid.
+Device sessions use the [implemented rotation and revocation policy](auth-api.md#expiration-and-rotation). A password reset will revoke all sessions in the transaction that replaces the password.
 
 ## Access tokens and key rotation
 

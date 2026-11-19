@@ -2,6 +2,8 @@ import { z } from "zod";
 import { createAccessTokens } from "./access-tokens.js";
 import { passwords } from "./passwords.js";
 import { prismaAccounts } from "./prisma-accounts.js";
+import { prismaSessions } from "./prisma-sessions.js";
+import { refreshTokens } from "./refresh-tokens.js";
 import { createAuthUseCases } from "./use-cases.js";
 
 const keyId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -47,4 +49,10 @@ export const accessTokens = createAccessTokens({
 	activeKeyId: config.JWT_ACTIVE_KEY_ID,
 	keys: readKeyRing(config.JWT_KEYS),
 });
-export const auth = createAuthUseCases(prismaAccounts, passwords, accessTokens);
+export const auth = createAuthUseCases(
+	prismaAccounts,
+	passwords,
+	accessTokens,
+	prismaSessions,
+	refreshTokens,
+);

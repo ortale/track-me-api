@@ -25,18 +25,4 @@ export const prismaAccounts: AccountRepository = {
 			select: { id: true, passwordHash: true },
 		});
 	},
-	async findAccount(id) {
-		const account = await prisma.user.findUnique({
-			where: { id, disabledAt: null, passwordHash: { not: null } },
-			select: {
-				id: true,
-				email: true,
-				name: true,
-				emailVerifiedAt: true,
-				createdAt: true,
-				updatedAt: true,
-			},
-		});
-		return account?.email ? { ...account, email: account.email } : null;
-	},
 };

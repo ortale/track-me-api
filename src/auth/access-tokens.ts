@@ -1,5 +1,6 @@
 import { SignJWT, errors, jwtVerify } from "jose";
 import { z } from "zod";
+import type { SessionIdentity } from "./sessions.js";
 
 export const accessTokenLifetime = 15 * 60;
 const algorithm = "HS256";
@@ -7,6 +8,7 @@ const type = "at+jwt";
 const claims = z
 	.object({
 		sub: z.uuid(),
+		sid: z.uuid(),
 		aud: z.string(),
 		iat: z.int().nonnegative(),
 		exp: z.int().nonnegative(),
@@ -24,9 +26,9 @@ export function createAccessTokens(config: {
 		throw new Error("The active JWT key ID must exist in the key ring");
 
 	return {
-		sign(userId: string) {
+		sign({ userId, sessionId }: SessionIdentity) {
 			const issuedAt = Math.floor(Date.now() / 1000);
-			return new SignJWT({})
+			return new SignJWT({ sid: sessionId })
 				.setProtectedHeader({
 					alg: algorithm,
 					typ: type,
@@ -52,11 +54,12 @@ export function createAccessTokens(config: {
 					typ: type,
 					issuer: config.issuer,
 					audience: config.audience,
-					requiredClaims: ["sub", "exp", "iat"],
+					requiredClaims: ["sub", "sid", "exp", "iat"],
 					maxTokenAge: accessTokenLifetime,
 				},
 			);
-			return claims.parse(payload).sub;
+			const { sub: userId, sid: sessionId } = claims.parse(payload);
+			return { userId, sessionId };
 		},
 	};
 }

@@ -24,16 +24,20 @@ const transport =
 				},
 			};
 
-const adapter = new PrismaMariaDb({
-	host,
-	port: url.port ? Number(url.port) : 3306,
-	user: decodeURIComponent(url.username),
-	password: decodeURIComponent(url.password),
-	database: decodeURIComponent(url.pathname.slice(1)),
-	connectionLimit: 5,
-	charset: "utf8mb4",
-	timezone: "+00:00",
-	...transport,
-});
+export function createPrismaClient() {
+	const adapter = new PrismaMariaDb({
+		host,
+		port: url.port ? Number(url.port) : 3306,
+		user: decodeURIComponent(url.username),
+		password: decodeURIComponent(url.password),
+		database: decodeURIComponent(url.pathname.slice(1)),
+		connectionLimit: 5,
+		charset: "utf8mb4",
+		timezone: "+00:00",
+		...transport,
+	});
 
-export const prisma = new PrismaClient({ adapter });
+	return new PrismaClient({ adapter });
+}
+
+export const prisma = createPrismaClient();
