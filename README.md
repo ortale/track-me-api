@@ -78,6 +78,12 @@ MYSQL_TEST_RESTART_COMPOSE=1 npm run test:mysql
 
 The integration test uses the application’s Prisma client and checks password authentication, journey operations, millisecond UTC round trips, Unicode, ownership queries, foreign keys and cascades. Keep other clients that use the test account disconnected during the restart.
 
+### Authentication integration coverage
+
+`npm test` runs the automated suite without MySQL. Its contact and Resend cases use controlled delivery or HTTP doubles. `npm run test:mysql` runs the database regressions and the full registration-to-deletion lifecycle against the migrated disposable MySQL database. The lifecycle test starts the actual Express entry point in a child process, calls the mounted endpoints over loopback HTTP, and uses real Prisma queries, JWTs, and Argon2. Only outbound email transport is intercepted. The test inspects the Resend SDK request, extracts the issued links, and checks captured API output for test credentials. No email is sent externally.
+
+Review the [production readiness gates](docs/auth-api.md#production-readiness) before exposing authentication publicly.
+
 ### Reset a disposable local database
 
 `npx prisma migrate reset` deletes data in the database selected by `DATABASE_URL` and reapplies checked-in migrations. Check that the URL points at your disposable local database before confirming. Run `npm run prisma:generate` afterward.

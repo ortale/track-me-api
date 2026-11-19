@@ -86,6 +86,7 @@ before(() => {
 		process.env.MYSQL_TLS_CA_FILE = "";
 	}
 	process.env.DATABASE_URL = testUrl;
+	process.env.RESEND_API_KEY = "";
 
 	process.env.JWT_ISSUER = "track-me-integration";
 	process.env.JWT_AUDIENCE = "track-me-integration-api";
