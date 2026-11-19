@@ -90,6 +90,8 @@ Review the [production readiness gates](docs/auth-api.md#production-readiness) b
 
 To wipe the whole Compose database volume, including manual shadow and test schemas, run `docker compose down --volumes`. Then repeat the local startup and migration steps.
 
+See the [journey lifecycle API](docs/journey-lifecycle.md) for v2 creation, transitions, and v1 compatibility.
+
 ## Database cutover and authentication
 
 Phase 1A starts with a fresh MySQL schema. Switch PostgreSQL connection strings to MySQL and apply the migrations. On an existing Phase 1A MySQL database, the authentication migration preserves legacy account IDs and their journey ownership. Legacy accounts have no local credentials. Registering the same email creates a separate account and grants no ownership of legacy journeys. Supabase-issued bearer tokens are rejected. Use a backend-issued bearer token for profile and journey routes.

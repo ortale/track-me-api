@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { PrismaMariaDb } from "@prisma/adapter-mariadb";
-import { PrismaClient } from "../generated/prisma/client.js";
+import { PrismaClient, type Prisma } from "../generated/prisma/client.js";
 import { env } from "../config/env.js";
 
 const url = new URL(env.DATABASE_URL);
@@ -37,7 +37,23 @@ export function createPrismaClient() {
 		...transport,
 	});
 
-	return new PrismaClient({ adapter });
+	const options: Prisma.PrismaClientOptions = {
+		adapter,
+		// Legacy journey handlers serialize Prisma records directly.
+		omit: {
+			journey: {
+				protocolVersion: true,
+				clientJourneyId: true,
+				lifecycleState: true,
+				lifecycleVersion: true,
+				lifecycleOccurredAt: true,
+				discardedAt: true,
+				finalGpsSequence: true,
+				creationFingerprint: true,
+			},
+		},
+	};
+	return new PrismaClient(options);
 }
 
 export const prisma = createPrismaClient();

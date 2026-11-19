@@ -68,6 +68,13 @@ model RefreshToken {
   @@index([expiresAt])
 }
 
+enum JourneyLifecycleState {
+  RECORDING
+  PAUSED
+  FINISHED
+  DISCARDED
+}
+
 model Journey {
   id         String    @id @default(uuid())
   userId     String
@@ -78,11 +85,37 @@ model Journey {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
-  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  points JourneyPoint[]
+  protocolVersion     Int                    @default(1)
+  clientJourneyId     String?                @db.Char(36)
+  lifecycleState      JourneyLifecycleState?
+  lifecycleVersion    Int                    @default(0)
+  lifecycleOccurredAt DateTime?
+  discardedAt         DateTime?
+  finalGpsSequence    Int?
+  creationFingerprint String?                @db.Char(64)
 
+  user       User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  points     JourneyPoint[]
+  operations JourneyLifecycleOperation[]
+
+  @@unique([clientJourneyId, userId])
+  @@index([userId, protocolVersion, startedAt])
   @@index([userId])
   @@index([startedAt])
+}
+
+model JourneyLifecycleOperation {
+  journeyId   String
+  operationId String                @db.Char(36)
+  fingerprint String                @db.Char(64)
+  action      String                @db.VarChar(7)
+  state       JourneyLifecycleState
+  version     Int
+  occurredAt  DateTime
+  appliedAt   DateTime              @default(now())
+  journey     Journey               @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+
+  @@id([journeyId, operationId])
 }
 
 model JourneyPoint {

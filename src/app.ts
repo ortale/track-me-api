@@ -10,6 +10,7 @@ import { createShutdown } from "./lib/shutdown";
 import { requestErrorHandler } from "./middleware/request-error.middleware.js";
 import authRoutes from "./routes/auth.routes.js";
 import healthRoutes from "./routes/health.routes";
+import journeyV2Routes from "./routes/journey-v2.routes.js";
 import journeyRoutes from "./routes/journey.routes";
 import profileRoutes from "./routes/profile.routes";
 import { createContactRouter } from "./routes/contact.routes";
@@ -67,6 +68,7 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/api/v1/health", healthRoutes);
 app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/journeys", journeyRoutes);
+app.use("/api/v2/journeys", journeyV2Routes);
 
 app.use((_req, res) => {
 	res.status(404).json({

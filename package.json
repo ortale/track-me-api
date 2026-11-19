@@ -14,8 +14,8 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts test/access-tokens.test.ts test/auth-protection.test.ts test/account-email.test.ts",
-    "test:mysql": "tsx --test --test-concurrency=1 test/mysql.integration.test.ts test/auth-lifecycle.mysql.test.ts"
+    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts test/access-tokens.test.ts test/auth-protection.test.ts test/account-email.test.ts test/journey-lifecycle.test.ts",
+    "test:mysql": "tsx --test --test-concurrency=1 test/mysql.integration.test.ts test/auth-lifecycle.mysql.test.ts test/journey-lifecycle.mysql.test.ts"
   },
   "keywords": [],
   "author": "",
