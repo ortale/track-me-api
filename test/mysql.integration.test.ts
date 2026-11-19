@@ -327,6 +327,10 @@ test("local registration, JWT authentication and journey isolation use MySQL", a
 			password,
 		});
 		assert.equal(registered.status, 202);
+		await prisma.user.update({
+			where: { email: otherEmail },
+			data: { emailVerifiedAt: new Date() },
+		});
 		for (const index of [0, 1]) {
 			const invalidRegistration = await fetch(base + "/auth/register", {
 				method: "POST",
@@ -567,9 +571,18 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 		assert.equal(response.headers.get("cache-control"), "no-store");
 		return tokens;
 	};
-	const seedDevice = async (userId: string, deviceName: string) => {
+	const seedDevice = async (
+		userId: string,
+		deviceName: string,
+		passwordHash: string,
+	) => {
 		const { token, digest } = refreshTokens.generate();
-		const identity = await prismaSessions.start(userId, deviceName, digest);
+		const identity = await prismaSessions.start(
+			userId,
+			passwordHash,
+			deviceName,
+			digest,
+		);
 		assert.ok(identity);
 		return {
 			accessToken: await accessTokens.sign(identity),
@@ -592,9 +605,15 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 	try {
 		const passwordHash = await passwords.hash(password);
 		const user = await prisma.user.create({
-			data: { email, passwordHash },
+			data: { email, passwordHash, emailVerifiedAt: new Date() },
 		});
-		await prisma.user.create({ data: { email: otherEmail, passwordHash } });
+		await prisma.user.create({
+			data: {
+				email: otherEmail,
+				passwordHash,
+				emailVerifiedAt: new Date(),
+			},
+		});
 		const phone = await login("Phone");
 		const tablet = await login("Tablet");
 		const foreign = await login("Foreign", otherEmail);
@@ -761,6 +780,7 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 				const digest = refreshTokens.generate().digest;
 				const identity = await prismaSessions.start(
 					user.id,
+					passwordHash,
 					"Independent pools",
 					digest,
 				);
@@ -818,7 +838,11 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 		await t.test(
 			"a retry after a committed refresh response is lost revokes only its family",
 			async () => {
-				const device = await seedDevice(user.id, "Lost response");
+				const device = await seedDevice(
+					user.id,
+					"Lost response",
+					passwordHash,
+				);
 				const response = fetch(base + "/refresh", {
 					method: "POST",
 					headers: {
@@ -853,7 +877,11 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 		await t.test(
 			"replaying history after session expiry is denied without recording a new revocation",
 			async () => {
-				const device = await seedDevice(user.id, "Expired replay");
+				const device = await seedDevice(
+					user.id,
+					"Expired replay",
+					passwordHash,
+				);
 				const response = await refresh(device.refreshToken);
 				assert.equal(response.status, 200);
 				const successor = (await response.json()) as IssuedTokens;
@@ -1072,6 +1100,430 @@ test("device sessions rotate, revoke and enforce ownership and expiry", async (t
 		try {
 			await prisma.user.deleteMany({
 				where: { email: { in: [email, otherEmail] } },
+			});
+		} finally {
+			await prisma.$disconnect();
+		}
+	}
+});
+
+test("account verification, recovery and deletion preserve security state", async (t) => {
+	const { prisma } = await import("../src/lib/prisma.js");
+	const { createAuthRouter } = await import("../src/routes/auth.routes.js");
+	const { createAccountSecurity } =
+		await import("../src/auth/account-security.js");
+	const { prismaAccountSecurity } =
+		await import("../src/auth/prisma-account-security.js");
+	const { passwords } = await import("../src/auth/passwords.js");
+	const { refreshTokens } = await import("../src/auth/refresh-tokens.js");
+
+	const email = `${randomUUID()}@example.test`;
+	const foreignEmail = `${randomUUID()}@example.test`;
+	const missingEmail = `${randomUUID()}@example.test`;
+	const original = "integration-only initial passphrase";
+	const reset = "integration-only recovery passphrase";
+	const changed = "integration-only changed passphrase";
+	let rejectDelivery = true;
+	let hashes = 0;
+	const mail: { email: string; purpose: string; token: string }[] = [];
+	const security = createAccountSecurity(
+		prismaAccountSecurity,
+		{
+			...passwords,
+			hash: (value) => {
+				hashes++;
+				return passwords.hash(value);
+			},
+		},
+		refreshTokens,
+		async (address, purpose, token) => {
+			mail.push({ email: address, purpose, token });
+			if (rejectDelivery) throw new Error("fixture delivery unavailable");
+		},
+	);
+	const app = express();
+	app.use("/auth", createAuthRouter(security));
+	const server = app.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/auth`;
+	const request = (
+		path: string,
+		body?: object,
+		accessToken?: string,
+		method = "POST",
+	) =>
+		fetch(base + path, {
+			method,
+			headers: {
+				...(body ? { "Content-Type": "application/json" } : {}),
+				...(accessToken
+					? { Authorization: `Bearer ${accessToken}` }
+					: {}),
+			},
+			body: body && JSON.stringify(body),
+		});
+	const login = (password: string, address = email) =>
+		request("/login", { email: address, password });
+	const loginTokens = async (password: string, address = email) => {
+		const response = await login(password, address);
+		assert.equal(response.status, 200);
+		return (await response.json()) as IssuedTokens;
+	};
+	const me = (token: string) => request("/me", undefined, token, "GET");
+	const expire = (token: string) =>
+		prisma.accountActionToken.update({
+			where: { digest: refreshTokens.digest(token) },
+			data: { expiresAt: new Date(0) },
+		});
+
+	try {
+		await t.test(
+			"registration stays pending after delivery failure, and verification is single-use",
+			async () => {
+				const result = await request("/register", {
+					email,
+					password: original,
+				});
+				const duplicate = await request("/register", {
+					email: email.toUpperCase(),
+					password: changed,
+				});
+				assert.equal(result.status, 202);
+				assert.equal(duplicate.status, 202);
+				assert.deepEqual(await result.json(), await duplicate.json());
+				assert.equal(mail.length, 1);
+				assert.equal((await login(original)).status, 401);
+				assert.equal(
+					(await prisma.user.findUniqueOrThrow({ where: { email } }))
+						.emailVerifiedAt,
+					null,
+				);
+				const throttled = await request("/resend-verification", {
+					email,
+				});
+				const unknown = await request("/resend-verification", {
+					email: missingEmail,
+				});
+				assert.equal(throttled.status, 202);
+				assert.equal(unknown.status, 202);
+				assert.deepEqual(await throttled.json(), await unknown.json());
+				assert.equal(mail.length, 1);
+				const stale = mail[0]!.token;
+				await expire(stale);
+				assert.equal(
+					(
+						await request("/verify-email", {
+							token: stale,
+							password: original,
+						})
+					).status,
+					400,
+				);
+				rejectDelivery = false;
+				assert.equal(
+					(await request("/resend-verification", { email })).status,
+					202,
+				);
+				const token = mail[1]!.token;
+				assert.equal(
+					(
+						await request("/verify-email", {
+							token,
+							password: changed,
+						})
+					).status,
+					400,
+				);
+				const verify = () =>
+					request("/verify-email", { token, password: original });
+				assert.deepEqual(
+					(await Promise.all([verify(), verify()]))
+						.map(({ status }) => status)
+						.sort(),
+					[204, 400],
+				);
+				assert.equal((await verify()).status, 400);
+				assert.ok(
+					(await prisma.user.findUniqueOrThrow({ where: { email } }))
+						.emailVerifiedAt,
+				);
+			},
+		);
+
+		const owner = await prisma.user.findUniqueOrThrow({ where: { email } });
+		const initial = await loginTokens(original);
+		const initialOther = await loginTokens(original);
+		await t.test(
+			"recovery responses are generic and concurrent resets revoke all sessions",
+			async () => {
+				const existing = await request("/forgot-password", { email });
+				const missing = await request("/forgot-password", {
+					email: missingEmail,
+				});
+				assert.equal(existing.status, 202);
+				assert.equal(missing.status, 202);
+				assert.deepEqual(await existing.json(), await missing.json());
+				assert.equal(
+					mail.filter((item) => item.purpose === "RESET_PASSWORD")
+						.length,
+					1,
+				);
+				const hashesBeforeInvalidTokens = hashes;
+				const expiredToken = mail.at(-1)!.token;
+				await expire(expiredToken);
+				assert.equal(
+					(
+						await request("/reset-password", {
+							token: expiredToken,
+							newPassword: reset,
+						})
+					).status,
+					400,
+				);
+				assert.equal(
+					(await request("/forgot-password", { email })).status,
+					202,
+				);
+				const token = mail.at(-1)!.token;
+				assert.equal(
+					(
+						await request("/reset-password", {
+							token: refreshTokens.generate().token,
+							newPassword: reset,
+						})
+					).status,
+					400,
+				);
+				assert.equal(
+					(
+						await request("/verify-email", {
+							token,
+							password: original,
+						})
+					).status,
+					400,
+				);
+
+				assert.equal(hashes, hashesBeforeInvalidTokens);
+
+				// A real database length constraint fails the password write after revocation starts.
+				await assert.rejects(
+					prismaAccountSecurity.resetPassword(
+						refreshTokens.digest(token),
+						"x".repeat(256),
+					),
+					{ code: "P2000" },
+				);
+				assert.equal(
+					(
+						await prisma.accountActionToken.findUniqueOrThrow({
+							where: { digest: refreshTokens.digest(token) },
+						})
+					).consumedAt,
+					null,
+				);
+				assert.equal((await me(initial.accessToken)).status, 200);
+				assert.equal(
+					(await prisma.user.findUniqueOrThrow({ where: { email } }))
+						.passwordHash,
+					owner.passwordHash,
+				);
+
+				const complete = () =>
+					request("/reset-password", { token, newPassword: reset });
+				assert.deepEqual(
+					(await Promise.all([complete(), complete()]))
+						.map(({ status }) => status)
+						.sort(),
+					[204, 400],
+				);
+				assert.equal((await complete()).status, 400);
+				assert.equal((await login(original)).status, 401);
+				for (const tokens of [initial, initialOther]) {
+					assert.equal((await me(tokens.accessToken)).status, 401);
+					assert.equal(
+						(
+							await request("/refresh", {
+								refreshToken: tokens.refreshToken,
+							})
+						).status,
+						401,
+					);
+				}
+			},
+		);
+
+		await t.test(
+			"password changes and deletion recheck credentials and preserve other accounts",
+			async () => {
+				const first = await loginTokens(reset);
+				const second = await loginTokens(reset);
+				const passwordHash = await passwords.hash(original);
+				const foreign = await prisma.user.create({
+					data: {
+						email: foreignEmail,
+						passwordHash,
+						emailVerifiedAt: new Date(),
+					},
+				});
+				const foreignTokens = await loginTokens(original, foreignEmail);
+				const change = (currentPassword: string, newPassword: string) =>
+					request(
+						"/change-password",
+						{ currentPassword, newPassword },
+						first.accessToken,
+					);
+				assert.equal((await change(original, changed)).status, 401);
+				assert.equal((await change(reset, reset)).status, 400);
+				assert.equal((await change(reset, changed)).status, 204);
+				assert.equal((await change(reset, changed)).status, 401);
+				for (const tokens of [first, second]) {
+					assert.equal((await me(tokens.accessToken)).status, 401);
+					assert.equal(
+						(
+							await request("/refresh", {
+								refreshToken: tokens.refreshToken,
+							})
+						).status,
+						401,
+					);
+				}
+
+				const current = await loginTokens(changed);
+				await prisma.user.update({
+					where: { id: foreign.id },
+					data: { disabledAt: new Date() },
+				});
+				assert.equal(
+					(
+						await request(
+							"/change-password",
+							{ currentPassword: original, newPassword: changed },
+							foreignTokens.accessToken,
+						)
+					).status,
+					401,
+				);
+				assert.equal(
+					(
+						await request(
+							"/account",
+							{ password: original },
+							foreignTokens.accessToken,
+							"DELETE",
+						)
+					).status,
+					401,
+				);
+				await prisma.user.update({
+					where: { id: foreign.id },
+					data: { disabledAt: null },
+				});
+				const journey = await prisma.journey.create({
+					data: {
+						userId: owner.id,
+						name: "Fixture",
+						startedAt: new Date(),
+						points: {
+							create: {
+								latitude: 1,
+								longitude: 2,
+								recordedAt: new Date(),
+							},
+						},
+					},
+				});
+				assert.equal(
+					(
+						await request(
+							"/account",
+							{ password: changed },
+							foreignTokens.accessToken,
+							"DELETE",
+						)
+					).status,
+					401,
+				);
+				assert.equal(
+					(
+						await request(
+							"/account",
+							{ password: changed, userId: foreign.id },
+							current.accessToken,
+							"DELETE",
+						)
+					).status,
+					400,
+				);
+				assert.equal(
+					(
+						await request(
+							"/account",
+							{ password: changed },
+							current.accessToken,
+							"DELETE",
+						)
+					).status,
+					204,
+				);
+				assert.equal(
+					(
+						await request(
+							"/account",
+							{ password: changed },
+							current.accessToken,
+							"DELETE",
+						)
+					).status,
+					401,
+				);
+				assert.equal((await me(current.accessToken)).status, 401);
+				assert.equal(
+					(
+						await request("/refresh", {
+							refreshToken: current.refreshToken,
+						})
+					).status,
+					401,
+				);
+				assert.equal(
+					await prisma.accountActionToken.count({
+						where: { userId: owner.id },
+					}),
+					0,
+				);
+				assert.equal(
+					await prisma.authSession.count({
+						where: { userId: owner.id },
+					}),
+					0,
+				);
+				assert.equal(
+					await prisma.refreshToken.count({
+						where: {
+							digest: refreshTokens.digest(current.refreshToken),
+						},
+					}),
+					0,
+				);
+				assert.equal(
+					await prisma.journey.count({ where: { id: journey.id } }),
+					0,
+				);
+				assert.equal(
+					await prisma.journeyPoint.count({
+						where: { journeyId: journey.id },
+					}),
+					0,
+				);
+				assert.equal((await me(foreignTokens.accessToken)).status, 200);
+			},
+		);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		try {
+			await prisma.user.deleteMany({
+				where: { email: { in: [email, foreignEmail] } },
 			});
 		} finally {
 			await prisma.$disconnect();

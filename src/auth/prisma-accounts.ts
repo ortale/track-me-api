@@ -9,6 +9,7 @@ export const prismaAccounts: AccountRepository = {
 				data: { email, passwordHash },
 				select: { id: true },
 			});
+			return true;
 		} catch (error) {
 			// The database arbitrates concurrent attempts to register the same email.
 			if (!(
@@ -17,11 +18,12 @@ export const prismaAccounts: AccountRepository = {
 			)) {
 				throw error;
 			}
+			return false;
 		}
 	},
 	findCredentials(email) {
 		return prisma.user.findUnique({
-			where: { email, disabledAt: null },
+			where: { email, disabledAt: null, emailVerifiedAt: { not: null } },
 			select: { id: true, passwordHash: true },
 		});
 	},

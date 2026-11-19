@@ -14,7 +14,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts test/access-tokens.test.ts test/auth-protection.test.ts",
+    "test": "npm run typecheck && tsx --test test/contact.routes.test.ts test/shutdown.test.ts test/access-tokens.test.ts test/auth-protection.test.ts test/account-email.test.ts",
     "test:mysql": "tsx --test test/mysql.integration.test.ts"
   },
   "keywords": [],

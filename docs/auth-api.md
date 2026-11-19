@@ -5,7 +5,7 @@ All paths below are relative to `/api/v1/auth`. Send JSON bodies with `Content-T
 | Method and path        | Credentials and body                                                                           | Successful response                                                                                                                              |
 | ---------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `POST /register`       | JSON `{ email, password }`                                                                     | `202` with `{ "message": "Registration request accepted" }`, including for existing emails.                                                      |
-| `POST /login`          | JSON `{ email, password, deviceName? }`. The optional device label is at most 100 characters.  | `200` with a token pair. Each successful login creates a separate device session.                                                                |
+| `POST /login`          | JSON `{ email, password, deviceName? }`. The optional device label is at most 100 characters.  | `200` with a token pair. Requires verified email. Each successful login creates a separate device session.                                       |
 | `POST /refresh`        | JSON `{ refreshToken }`                                                                        | `200` with a new token pair for the same session. Replace the stored refresh token.                                                              |
 | `GET /me`              | Access token                                                                                   | `200` with the current account and email verification state.                                                                                     |
 | `GET /sessions`        | Access token                                                                                   | `200` with the caller's active sessions.                                                                                                         |
@@ -14,6 +14,33 @@ All paths below are relative to `/api/v1/auth`. Send JSON bodies with `Content-T
 | `POST /logout-all`     | Access token. Omit the body or send `{}`.                                                      | `204`. Revokes all sessions for that account, including the calling device.                                                                      |
 
 Pass access tokens as `Authorization: Bearer <accessToken>`. Successful login and refresh return `{ accessToken, refreshToken, tokenType, expiresIn }`, where `tokenType` is `Bearer` and `expiresIn` is 900 seconds. Session listings contain `id`, `deviceName`, `createdAt`, `lastActivityAt`, `inactiveExpiresAt`, `absoluteExpiresAt`, and `current`. Dates are ISO 8601 UTC timestamps. The API does not return token digests or rotation records.
+
+## Verification and account recovery
+
+| Method and path             | Credentials and body                                     | Successful response                                                                                                |
+| --------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `POST /resend-verification` | JSON `{ email }`                                         | Generic `202`. Eligible pending accounts receive a verification email.                                             |
+| `POST /verify-email`        | JSON `{ token, password }`                               | `204`. Requires the account's current password as well as the emailed token. Sign in afterward.                    |
+| `POST /forgot-password`     | JSON `{ email }`                                         | Generic `202`, including for unknown or disabled accounts.                                                         |
+| `POST /reset-password`      | JSON `{ token, newPassword }`                            | `204`. Replaces the password, consumes outstanding action tokens, revokes every session, and requires fresh login. |
+| `POST /change-password`     | Access token and JSON `{ currentPassword, newPassword }` | `204`. Revokes every session, including the current one. Sign in with the new password.                            |
+| `DELETE /account`           | Access token and JSON `{ password }`                     | `204`. Permanently deletes the account and its server-owned data.                                                  |
+
+Registration requests verification for new accounts only. New users receive no usable session until verified. Older local sessions for unverified users are also denied. Verification requires the password to prevent an unsolicited link click from activating an account with a password chosen by someone else. A mailbox owner who did not choose the password can reset it, request a fresh verification link, and verify with the new password. Reset itself does not verify an email address.
+
+Action tokens are 32 random bytes. MySQL stores only SHA-256 digests. Verification tokens expire after 24 hours and reset tokens after 30 minutes. Tokens are purpose-specific and single-use. Repeated issuance for the same purpose and account is suppressed for one minute while the previous request has an unused, unexpired token. Email issuance has per-IP and per-email limits. Verification, reset, password change, and deletion also have per-IP limits. Passwords contain 15–128 characters for registration and replacement.
+
+Invalid, expired, consumed, and wrong-purpose tokens receive `400` with `{ "message": "Invalid or expired account action" }`. Incorrect current credentials receive `401`. Password reuse on change receives `400` with `{ "message": "Choose a different password" }`. Database failures receive generic `503` responses. Password writes and revocations are transactional.
+
+### Delivery and cleanup
+
+Delivery is best-effort after database writes. Resend latency and delivery status are excluded from public responses. Each process limits account mail to eight concurrent sends and applies a ten-second request timeout. Delivery failures emit a fixed warning without request details. Account email is disabled when Resend SDK debugging is enabled. A failed or interrupted send leaves a recoverable pending account, and a later resend can issue a fresh link. There is no durable delivery queue. Before production use of email as the sole recovery channel, add a MySQL outbox with bounded retries, stable Resend idempotency keys, and delivery monitoring. Protect any persisted retry payload containing a live token with encryption and a separate key, and remove it after delivery or expiry. Generic responses remove explicit account-existence signals, though database timing and email receipt can still differ. Limits are process-local apart from the database issuance cooldown.
+
+Send tokens only in JSON request bodies. First-party pages should remove the URL fragment after extracting the token and keep it out of telemetry. Periodically delete expired action-token rows in small batches using the expiry index, including expired consumed tokens. Retain unexpired records to preserve single-use state and issuance history. No automatic cleanup is installed.
+
+### KMP account deletion
+
+The server transaction deletes sessions, refresh and action tokens, journeys, and GPS points by foreign-key cascade. Other accounts are unaffected. Server deletion cannot erase data already stored on a device. Before submitting deletion, the KMP app should warn that unsynchronized journeys will be lost and offer any supported export before confirmation. After `204`, clear secure credentials, account-scoped cached journeys and pending uploads, stop synchronization jobs for that account, and return to sign-in. Never upload old queued journeys under a newly registered account. If the response is lost, treat a later unauthorized response as a reason to stop uploads and resolve account state before clearing data.
 
 ## Expiration and rotation
 
@@ -48,3 +75,12 @@ Keep strict replay detection. Coalesce concurrent refreshes on each client and d
 A repeated logout is safe with the same refresh token. After logout-all succeeds, the caller's bearer token is revoked and a repeated call with that token returns `401`. Authorization for device removal and logout-all is checked again under the account lock, so an earlier authorization cannot revoke devices after the caller itself has been revoked.
 
 There is no automatic purge. For a future maintenance job, delete expired refresh-token rows in bounded batches using the expiry index. Keep rotated records through their token expiry unless deleting an already expired session. Prune sessions after their absolute deadline, allowing the foreign key to cascade through their remaining token rows. Avoid logging auth bodies, authorization headers, or credential-bearing query strings at the proxy. Send refresh tokens only in the JSON body.
+
+## Production readiness
+
+- **MySQL 8.4:** Run the migrations and full integration suite on MySQL 8.4, including password-protected cold-start authentication. MySQL 9.6 results do not establish 8.4 compatibility.
+- **Live Resend:** Verify delivery with the intended sender domain and controlled recipients. Test verification, reset, and resend, with link tracking disabled for token-bearing links.
+- **Durable email:** Add a MySQL outbox with bounded retries, stable idempotency keys, and failure monitoring. The current best-effort sender can lose in-flight work on process shutdown.
+- **Mobile links:** Configure and test verified Android App Links and iOS Universal Links, including in-app password entry for verification and the browser fallback.
+- **Scheduled cleanup:** Schedule bounded expiry cleanup for action tokens, refresh tokens, and sessions. Preserve unused tokens and rotated refresh records through their applicable expiry.
+- **Production rate limits:** Validate proxy trust, enforce edge limits, and choose a shared quota strategy across processes and restarts. Current request counters are in memory.

@@ -94,13 +94,19 @@ Login issues a 15-minute access token and an opaque refresh token for a device s
 
 See the [authentication API reference](docs/auth-api.md) for endpoints, errors, concurrent refresh behavior, and mobile storage.
 
-Email addresses are trimmed and lowercased. Email verification delivery is a later phase, so local accounts begin unverified and can log in. A non-null `disabledAt` blocks login and protected requests. Duplicate registrations leave existing accounts unchanged and return the same status and body as new registrations. The ability to sign in after registering still reveals whether a submitted address was newly claimed.
+Email addresses are trimmed and lowercased. New and existing unverified local accounts must verify before login or continued session use. Configure account email delivery as described below. A non-null `disabledAt` blocks login and protected requests. Duplicate registrations leave existing accounts unchanged and return the same status and body as new registrations. The registration response does not include account details.
 
 Registration and login use 15-minute IP and normalized-email quotas. Each in-memory store caps its keys and rejects new keys until the next window when full. Counters reset on restart and are per process. Password hashing accepts at most four concurrent operations per process. Use shared, expiring counters and an edge rate limit before exposing multiple API instances. Keep Prisma query debugging and proxy request-body and authorization-header logging disabled in environments that handle real credentials.
 
 Auth rate limits use the socket peer by default. Enable `AUTH_TRUST_PROXY=true` only behind a single, same-host Caddy or Nginx instance. In this mode the API binds to `127.0.0.1` and uses a single valid `X-Forwarded-For` address only from a loopback socket. Configure the proxy to overwrite the header with the peer address rather than append incoming values. In a Caddy `reverse_proxy` block use `header_up X-Forwarded-For {remote_host}`. In a direct-edge Nginx location use `proxy_set_header X-Forwarded-For $remote_addr;`. For a CDN or multiple proxy hops, review the trust chain separately before enabling forwarded-IP limits.
 
-The session and token tables are indexed for expiry checks. There is no background cleanup job for expired rows. See [the Phase 1B authentication proposal](docs/phase-1b-auth.md) for later account recovery work.
+The session and token tables are indexed for expiry checks. There is no background cleanup job for expired rows.
+
+### Account email delivery
+
+Use `RESEND_API_KEY` with a verified `AUTH_EMAIL_FROM` sender, plus `AUTH_VERIFY_EMAIL_URL` and `AUTH_RESET_PASSWORD_URL` for your first-party verification and reset pages. Use HTTPS except for loopback HTTP in development. Omit query strings and fragments from the configured URLs. The email links carry tokens in the fragment, which the client page must read and submit in JSON to the API. The API does not serve these pages. Keep analytics and link tracking off credential-bearing flows.
+
+For local email testing, configure loopback pages and an authorized Resend recipient. The automated MySQL suite injects a fake sender and needs no Resend credentials. Without valid account email settings, delivery stays disabled and registration leaves new accounts pending verification. Resend verification after configuring delivery.
 
 ## Portfolio contact endpoint
 

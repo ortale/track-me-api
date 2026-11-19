@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { sendAccountEmail } from "../services/account-email.service.js";
+import { createAccountSecurity } from "./account-security.js";
+import { prismaAccountSecurity } from "./prisma-account-security.js";
 import { createAccessTokens } from "./access-tokens.js";
 import { passwords } from "./passwords.js";
 import { prismaAccounts } from "./prisma-accounts.js";
@@ -55,4 +58,11 @@ export const auth = createAuthUseCases(
 	accessTokens,
 	prismaSessions,
 	refreshTokens,
+);
+
+export const accountSecurity = createAccountSecurity(
+	prismaAccountSecurity,
+	passwords,
+	refreshTokens,
+	sendAccountEmail,
 );

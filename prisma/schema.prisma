@@ -20,6 +20,25 @@ model User {
 
   journeys     Journey[]
   authSessions AuthSession[]
+  actionTokens AccountActionToken[]
+}
+
+enum AccountActionPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+model AccountActionToken {
+  digest     Bytes                @id @db.Binary(32)
+  userId     String
+  purpose    AccountActionPurpose
+  issuedAt   DateTime
+  expiresAt  DateTime
+  consumedAt DateTime?
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, issuedAt])
+  @@index([expiresAt])
 }
 
 model AuthSession {

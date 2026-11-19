@@ -15,7 +15,7 @@ export interface Account {
 }
 
 export interface AccountRepository {
-	create(email: string, passwordHash: string): Promise<void>;
+	create(email: string, passwordHash: string): Promise<boolean>;
 	findCredentials(
 		email: string,
 	): Promise<{ id: string; passwordHash: string | null } | null>;
@@ -24,6 +24,7 @@ export interface AccountRepository {
 export interface SessionRepository {
 	start(
 		userId: string,
+		passwordHash: string,
 		deviceName: string | undefined,
 		digest: TokenDigest,
 	): Promise<SessionIdentity | null>;
@@ -61,7 +62,7 @@ export function createAuthUseCases(
 	return {
 		async register(email: string, password: string) {
 			const passwordHash = await passwords.hash(password);
-			await accounts.create(email, passwordHash);
+			return accounts.create(email, passwordHash);
 		},
 		async login(email: string, password: string, deviceName?: string) {
 			const credentials = await accounts.findCredentials(email);
@@ -69,11 +70,12 @@ export function createAuthUseCases(
 				password,
 				credentials?.passwordHash ?? null,
 			);
-			if (!credentials || !valid) return null;
+			if (!credentials?.passwordHash || !valid) return null;
 
 			const { token, digest } = refreshTokens.generate();
 			const session = await sessions.start(
 				credentials.id,
+				credentials.passwordHash,
 				deviceName,
 				digest,
 			);

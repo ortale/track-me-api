@@ -10,6 +10,7 @@ import type { SessionRepository } from "./use-cases.js";
 
 const eligibleAccount = {
 	disabledAt: null,
+	emailVerifiedAt: { not: null },
 	passwordHash: { not: null },
 	email: { not: null },
 } satisfies Prisma.UserWhereInput;
@@ -41,7 +42,7 @@ export function createPrismaSessions(db: PrismaClient): SessionRepository {
 				const rows = await tx.$queryRaw<{ id: string }[]>`
 			SELECT id FROM \`User\`
 			WHERE id = ${userId} AND disabledAt IS NULL
-				AND passwordHash IS NOT NULL AND email IS NOT NULL
+				AND passwordHash IS NOT NULL AND email IS NOT NULL AND emailVerifiedAt IS NOT NULL
 			FOR UPDATE
 		`;
 				return rows.length ? work(tx, new Date()) : null;
@@ -116,8 +117,13 @@ export function createPrismaSessions(db: PrismaClient): SessionRepository {
 	}
 
 	return {
-		start(userId, deviceName, digest) {
+		start(userId, passwordHash, deviceName, digest) {
 			return withAccountLock(userId, async (tx, now) => {
+				const account = await tx.user.findUnique({
+					where: { id: userId },
+					select: { passwordHash: true },
+				});
+				if (account?.passwordHash !== passwordHash) return null;
 				const absoluteExpiresAt = new Date(
 					now.getTime() + absoluteSessionLifetimeMs,
 				);

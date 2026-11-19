@@ -2,7 +2,7 @@
 
 Phase 1B.1 replaces Supabase middleware with local access-token verification. Registration creates local accounts, profiles use the local account ID, and journeys are scoped to `Journey.userId`. The Supabase SDK and environment settings are gone. The historical `authUserId` column remains as nullable `legacyAuthUserId` to preserve the old identity mapping. A later legacy-account cutover can remove it after resolving ownership.
 
-Phase 1B.2 implements device sessions and refresh rotation. See the [authentication API reference](auth-api.md) for the shipped contract. The model sketch below covers future account recovery and email verification. The implemented `AuthSession` and `RefreshToken` models live in the Prisma schema.
+Phase 1B.2 implements device sessions and refresh rotation. See the [authentication API reference](auth-api.md) for the shipped contract. Phase 1B.3 implements email verification, password recovery and change, and account deletion. The Prisma schema is authoritative for the implemented models. The sketch below records the original design.
 
 ## Proposed Prisma models
 
