@@ -91,12 +91,13 @@ model Journey {
   lifecycleVersion    Int                    @default(0)
   lifecycleOccurredAt DateTime?
   discardedAt         DateTime?
-  finalGpsSequence    Int?
+  finalGpsSequence    BigInt?
   creationFingerprint String?                @db.Char(64)
 
-  user       User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  points     JourneyPoint[]
-  operations JourneyLifecycleOperation[]
+  user         User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  points       JourneyPoint[]
+  operations   JourneyLifecycleOperation[]
+  pointBatches JourneyPointBatch[]
 
   @@unique([clientJourneyId, userId])
   @@index([userId, protocolVersion, startedAt])
@@ -105,28 +106,46 @@ model Journey {
 }
 
 model JourneyLifecycleOperation {
-  journeyId   String
-  operationId String                @db.Char(36)
-  fingerprint String                @db.Char(64)
-  action      String                @db.VarChar(7)
-  state       JourneyLifecycleState
-  version     Int
-  occurredAt  DateTime
-  appliedAt   DateTime              @default(now())
-  journey     Journey               @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+  journeyId     String
+  operationId   String                @db.Char(36)
+  fingerprint   String                @db.Char(64)
+  action        String                @db.VarChar(7)
+  state         JourneyLifecycleState
+  version       Int
+  occurredAt    DateTime
+  appliedAt     DateTime              @default(now())
+  finalSequence BigInt?
+  journey       Journey               @relation(fields: [journeyId], references: [id], onDelete: Cascade)
 
   @@id([journeyId, operationId])
 }
 
 model JourneyPoint {
-  id         String   @id @default(uuid())
-  journeyId  String
-  latitude   Float
-  longitude  Float
-  recordedAt DateTime
+  id            String   @id @default(uuid())
+  journeyId     String
+  latitude      Float
+  longitude     Float
+  recordedAt    DateTime
+  clientPointId String?  @db.Char(36)
+  sequence      BigInt?
 
   journey Journey @relation(fields: [journeyId], references: [id], onDelete: Cascade)
 
+  // Keep nullable unique columns first so the journey foreign key has its own index.
+  @@unique([clientPointId, journeyId])
+  @@unique([sequence, journeyId])
+  @@index([journeyId, sequence])
   @@index([journeyId])
   @@index([recordedAt])
+}
+
+model JourneyPointBatch {
+  journeyId      String
+  batchId        String  @db.Char(36)
+  fingerprint    String  @db.Char(64)
+  inserted       Int
+  alreadyPresent Int
+  journey        Journey @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+
+  @@id([journeyId, batchId])
 }

@@ -8,18 +8,20 @@ export type JourneyConflict =
 	| "STALE_VERSION"
 	| "INVALID_TRANSITION"
 	| "INVALID_CHRONOLOGY"
-	| "FINISH_UNAVAILABLE";
+	| "POINTS_INCOMPLETE";
 
 export interface JourneyCreation {
 	name: string;
 	startedAt: Date;
 }
-export interface JourneyTransition {
+export type JourneyTransition = {
 	operationId: string;
-	action: JourneyAction;
 	expectedVersion: number;
 	occurredAt: Date;
-}
+} & (
+	| { action: Exclude<JourneyAction, "finish"> }
+	| { action: "finish"; finalSequence: number }
+);
 export interface JourneyResource {
 	clientJourneyId: string;
 	state: JourneyState;
@@ -27,6 +29,7 @@ export interface JourneyResource {
 	name: string | null;
 	startedAt: Date | null;
 	finishedAt: Date | null;
+	finalSequence?: number;
 	discardedAt: Date | null;
 }
 export interface TransitionReceipt {
@@ -36,8 +39,17 @@ export interface TransitionReceipt {
 	version: number;
 	occurredAt: Date;
 	appliedAt: Date;
+	finalSequence?: number;
 }
-type Conflict = { conflict: JourneyConflict };
+type Conflict =
+	| { conflict: Exclude<JourneyConflict, "POINTS_INCOMPLETE"> }
+	| {
+			conflict: "POINTS_INCOMPLETE";
+			finalSequence: number;
+			sequencesPresent: number;
+			highestSequence: number | null;
+			unsequencedPoints: number;
+	  };
 
 export interface JourneyLifecycleRepository {
 	create(
@@ -57,17 +69,17 @@ export interface JourneyLifecycleRepository {
 export function nextJourneyState(
 	state: JourneyState,
 	action: JourneyAction,
-): Exclude<JourneyState, "FINISHED"> | JourneyConflict {
+): JourneyState | "INVALID_TRANSITION" {
 	if (state === "DISCARDED" || state === "FINISHED")
 		return "INVALID_TRANSITION";
-	if (action === "finish") return "FINISH_UNAVAILABLE";
+	if (action === "finish") return "FINISHED";
 	if (action === "discard") return "DISCARDED";
 	if (action === "pause" && state === "RECORDING") return "PAUSED";
 	if (action === "resume" && state === "PAUSED") return "RECORDING";
 	return "INVALID_TRANSITION";
 }
 
-function fingerprint(fields: readonly (string | number)[]) {
+export function fingerprint(fields: readonly (string | number)[]) {
 	return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
@@ -90,6 +102,7 @@ export function createJourneyLifecycle(repository: JourneyLifecycleRepository) {
 					input.action,
 					input.expectedVersion,
 					input.occurredAt.toISOString(),
+					...(input.action === "finish" ? [input.finalSequence] : []),
 				]),
 			);
 		},

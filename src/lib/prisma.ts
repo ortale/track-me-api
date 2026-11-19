@@ -41,6 +41,7 @@ export function createPrismaClient() {
 		adapter,
 		// Legacy journey handlers serialize Prisma records directly.
 		omit: {
+			journeyPoint: { clientPointId: true, sequence: true },
 			journey: {
 				protocolVersion: true,
 				clientJourneyId: true,

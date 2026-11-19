@@ -63,12 +63,12 @@ const contactBodyErrorHandler: ErrorRequestHandler = (error, _req, res, next) =>
 
 app.use(contactRoutePath, contactBodyErrorHandler);
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v2/journeys", journeyV2Routes);
 app.use(express.json({ limit: "1mb" }));
 
 app.use("/api/v1/health", healthRoutes);
 app.use("/api/v1/profile", profileRoutes);
 app.use("/api/v1/journeys", journeyRoutes);
-app.use("/api/v2/journeys", journeyV2Routes);
 
 app.use((_req, res) => {
 	res.status(404).json({

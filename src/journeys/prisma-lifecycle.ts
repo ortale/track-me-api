@@ -5,6 +5,8 @@ import {
 	type JourneyLifecycleRepository,
 } from "./lifecycle.js";
 
+import { lockJourney } from "./lock-journey.js";
+
 const journeySelection = {
 	clientJourneyId: true,
 	lifecycleState: true,
@@ -12,6 +14,7 @@ const journeySelection = {
 	name: true,
 	startedAt: true,
 	finishedAt: true,
+	finalGpsSequence: true,
 	discardedAt: true,
 	creationFingerprint: true,
 } satisfies Prisma.JourneySelect;
@@ -22,7 +25,17 @@ const receiptSelection = {
 	version: true,
 	occurredAt: true,
 	appliedAt: true,
+	finalSequence: true,
 } satisfies Prisma.JourneyLifecycleOperationSelect;
+
+function publicReceipt<T extends { finalSequence: bigint | null }>({
+	finalSequence,
+	...receipt
+}: T) {
+	return finalSequence === null
+		? receipt
+		: { ...receipt, finalSequence: Number(finalSequence) };
+}
 
 function resource(
 	id: string,
@@ -37,6 +50,9 @@ function resource(
 		name: discarded ? null : row.name,
 		startedAt: discarded ? null : row.startedAt,
 		finishedAt: row.finishedAt,
+		...(row.finalGpsSequence === null
+			? {}
+			: { finalSequence: Number(row.finalGpsSequence) }),
 		discardedAt: row.discardedAt,
 	};
 }
@@ -88,23 +104,7 @@ export function createPrismaJourneyLifecycle(
 		transition(userId, clientJourneyId, input, fingerprint) {
 			return db.$transaction(
 				async (tx) => {
-					const [row] = await tx.$queryRaw<
-						{
-							id: string;
-							lifecycleState:
-								| "RECORDING"
-								| "PAUSED"
-								| "DISCARDED"
-								| "FINISHED";
-							lifecycleVersion: number;
-							lifecycleOccurredAt: Date;
-						}[]
-					>`
-					SELECT id, lifecycleState, lifecycleVersion, lifecycleOccurredAt
-					FROM Journey
-					WHERE userId = ${userId} AND clientJourneyId = ${clientJourneyId} AND protocolVersion = 2
-					FOR UPDATE
-				`;
+					const row = await lockJourney(tx, userId, clientJourneyId);
 					if (!row) return null;
 					const existing =
 						await tx.journeyLifecycleOperation.findUnique({
@@ -120,7 +120,7 @@ export function createPrismaJourneyLifecycle(
 						const { fingerprint: storedFingerprint, ...receipt } =
 							existing;
 						return storedFingerprint === fingerprint
-							? { receipt }
+							? { receipt: publicReceipt(receipt) }
 							: { conflict: "OPERATION_CONFLICT" };
 					}
 					if (row.lifecycleVersion !== input.expectedVersion)
@@ -131,12 +131,47 @@ export function createPrismaJourneyLifecycle(
 						row.lifecycleState,
 						input.action,
 					);
-					if (
-						state !== "PAUSED" &&
-						state !== "RECORDING" &&
-						state !== "DISCARDED"
-					)
+					if (state === "INVALID_TRANSITION")
 						return { conflict: state };
+					const finalSequence =
+						input.action === "finish"
+							? BigInt(input.finalSequence)
+							: null;
+					if (finalSequence !== null) {
+						const [stats] = await tx.$queryRaw<
+							{
+								sequencesPresent: bigint;
+								highestSequence: bigint | null;
+								unsequencedPoints: bigint;
+							}[]
+						>`
+							SELECT COUNT(sequence) AS sequencesPresent, MAX(sequence) AS highestSequence,
+								COUNT(*) - COUNT(CASE WHEN clientPointId IS NOT NULL THEN sequence END) AS unsequencedPoints
+							FROM JourneyPoint WHERE journeyId = ${row.id}
+						`;
+						if (!stats)
+							throw new Error("Missing journey point aggregate");
+						if (
+							stats.unsequencedPoints !== 0n ||
+							stats.sequencesPresent !== finalSequence ||
+							(stats.highestSequence ?? 0n) !== finalSequence
+						) {
+							return {
+								conflict: "POINTS_INCOMPLETE",
+								finalSequence: Number(finalSequence),
+								sequencesPresent: Number(
+									stats.sequencesPresent,
+								),
+								highestSequence:
+									stats.highestSequence === null
+										? null
+										: Number(stats.highestSequence),
+								unsequencedPoints: Number(
+									stats.unsequencedPoints,
+								),
+							};
+						}
+					}
 					const version = row.lifecycleVersion + 1;
 					if (state === "DISCARDED")
 						await tx.journeyPoint.deleteMany({
@@ -148,6 +183,12 @@ export function createPrismaJourneyLifecycle(
 							lifecycleState: state,
 							lifecycleVersion: version,
 							lifecycleOccurredAt: input.occurredAt,
+							...(finalSequence === null
+								? {}
+								: {
+										finishedAt: input.occurredAt,
+										finalGpsSequence: finalSequence,
+									}),
 							...(state === "DISCARDED"
 								? {
 										name: "",
@@ -170,10 +211,11 @@ export function createPrismaJourneyLifecycle(
 							version,
 							occurredAt: input.occurredAt,
 							fingerprint,
+							finalSequence,
 						},
 						select: receiptSelection,
 					});
-					return { receipt };
+					return { receipt: publicReceipt(receipt) };
 				},
 				{ isolationLevel: "ReadCommitted" },
 			);

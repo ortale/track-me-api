@@ -1,4 +1,12 @@
-import { Router } from "express";
+import {
+	json,
+	Router,
+	type ErrorRequestHandler,
+	type Request,
+	type RequestHandler,
+	type Response,
+} from "express";
+import { isJourneyContention } from "../journeys/lock-journey.js";
 import { requireAuth } from "../middleware/auth.middleware.js";
 import { createJourneyLifecycle } from "../journeys/lifecycle.js";
 import {
@@ -7,10 +15,103 @@ import {
 	transitionJourneyInput,
 } from "../journeys/lifecycle-validation.js";
 import { prismaJourneyLifecycle } from "../journeys/prisma-lifecycle.js";
+import {
+	batchInput,
+	maxBatchPoints,
+	normalizeBatch,
+	pointPageInput,
+} from "../journeys/gps.js";
+import { prismaGps } from "../journeys/prisma-gps.js";
 
 const router = Router();
 const lifecycle = createJourneyLifecycle(prismaJourneyLifecycle);
 const invalid = { message: "Invalid journey request" };
+
+const batchBodyError: ErrorRequestHandler = (error, _req, res, next) => {
+	if (error?.type === "entity.too.large") {
+		res.status(413).json({ code: "BATCH_BODY_TOO_LARGE" });
+		return;
+	}
+	if (error?.type === "entity.parse.failed") {
+		res.status(400).json({ code: "INVALID_POINT_BATCH" });
+		return;
+	}
+	next(error);
+};
+
+const batchCountLimit: RequestHandler = (req, res, next) => {
+	if (
+		Array.isArray(req.body?.points) &&
+		req.body.points.length > maxBatchPoints
+	) {
+		res.status(400).json({ code: "INVALID_POINT_BATCH" });
+		return;
+	}
+	next();
+};
+
+router.put(
+	"/:clientJourneyId/point-batches/:batchId",
+	json({ limit: "256kb" }),
+	batchBodyError,
+	batchCountLimit,
+	requireAuth,
+	async (
+		req: Request<{ clientJourneyId: string; batchId: string }>,
+		res: Response,
+	) => {
+		const journeyId = canonicalUuid.safeParse(req.params.clientJourneyId);
+		const batchId = canonicalUuid.safeParse(req.params.batchId);
+		const input = batchInput.safeParse(req.body);
+		if (!journeyId.success || !batchId.success || !input.success) {
+			res.status(400).json({ code: "INVALID_POINT_BATCH" });
+			return;
+		}
+		const batch = normalizeBatch(input.data.points);
+		if (!batch) {
+			res.status(409).json({ code: "POINT_CONFLICT" });
+			return;
+		}
+		const result = await prismaGps.upload(
+			req.authAccount!.id,
+			journeyId.data,
+			batchId.data,
+			batch.points,
+			batch.fingerprint,
+		);
+		if (!result) {
+			res.status(404).json({ message: "Journey not found" });
+			return;
+		}
+		if ("conflict" in result) {
+			res.status(409).json({ code: result.conflict });
+			return;
+		}
+		res.json(result.receipt);
+	},
+);
+
+router.get("/:clientJourneyId/points", requireAuth, async (req, res) => {
+	const id = canonicalUuid.safeParse(req.params.clientJourneyId);
+	const page = pointPageInput.safeParse(req.query);
+	if (!id.success || !page.success) {
+		res.status(400).json({ code: "INVALID_POINT_PAGE" });
+		return;
+	}
+	const result = await prismaGps.list(
+		req.authAccount!.id,
+		id.data,
+		page.data.after,
+		page.data.limit,
+	);
+	if (!result) {
+		res.status(404).json({ message: "Journey not found" });
+		return;
+	}
+	res.json(result);
+});
+
+router.use(json({ limit: "1mb" }));
 
 router.put("/:clientJourneyId", requireAuth, async (req, res) => {
 	const id = canonicalUuid.safeParse(req.params.clientJourneyId);
@@ -48,10 +149,25 @@ router.post("/:clientJourneyId/transitions", requireAuth, async (req, res) => {
 		return;
 	}
 	if ("conflict" in result) {
-		res.status(409).json({ code: result.conflict });
+		const { conflict, ...details } = result;
+		res.status(409).json({ code: conflict, ...details });
 		return;
 	}
 	res.json(result.receipt);
 });
+
+const journeyContentionError: ErrorRequestHandler = (
+	error,
+	_req,
+	res,
+	next,
+) => {
+	if (isJourneyContention(error)) {
+		res.set("Retry-After", "1").status(503).json({ code: "JOURNEY_BUSY" });
+		return;
+	}
+	next(error);
+};
+router.use(journeyContentionError);
 
 export default router;

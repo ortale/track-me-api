@@ -8,7 +8,7 @@ export const canonicalUuid = z
 		(value) => value === value.toLowerCase(),
 		"Expected a lowercase UUID",
 	);
-const timestamp = z.iso
+export const timestamp = z.iso
 	.datetime({ offset: true })
 	.transform((value) => new Date(value))
 	.refine((value) => {
@@ -24,9 +24,20 @@ export const createJourneyInput = z.strictObject({
 	name: z.string().trim().min(1).max(200),
 	startedAt: timestamp,
 });
-export const transitionJourneyInput = z.strictObject({
+const transitionFields = {
 	operationId: canonicalUuid,
-	action: z.enum(["pause", "resume", "finish", "discard"]),
 	expectedVersion: z.int().min(0).max(2_147_483_646),
 	occurredAt: timestamp,
-});
+};
+
+export const transitionJourneyInput = z.discriminatedUnion("action", [
+	z.strictObject({
+		...transitionFields,
+		action: z.enum(["pause", "resume", "discard"]),
+	}),
+	z.strictObject({
+		...transitionFields,
+		action: z.literal("finish"),
+		finalSequence: z.int().min(0),
+	}),
+]);
