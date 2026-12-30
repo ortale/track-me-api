@@ -28,12 +28,12 @@ export async function sendContactEmail(
 	message: ContactEmailMessage,
 ): Promise<void> {
 	const apiKey = process.env.RESEND_API_KEY?.trim();
-	if (!apiKey) throw new Error("Resend is not configured");
+	const relay = process.env.CONTACT_RELAY === "enabled";
+	if (!relay && !apiKey) throw new Error("Resend is not configured");
 
 	const recipient = process.env.CONTACT_EMAIL_TO?.trim() || "ortale22@gmail.com";
 	const senderAddress =
 		process.env.CONTACT_EMAIL_FROM?.trim() || "website@mail.devortale.co.uk";
-	const resend = new Resend(apiKey);
 	const escapedMessage = escapeHtml(message.message).replace(/\r\n|\r|\n/g, "<br>");
 	const escapedName = escapeHtml(message.name);
 	const escapedEmail = escapeHtml(message.email);
@@ -65,14 +65,33 @@ export async function sendContactEmail(
   </body>
 </html>`;
 
-	const { error } = await resend.emails.send({
+	const payload = {
 		from: `Website Contact <${senderAddress}>`,
 		to: [recipient],
 		replyTo: message.email,
 		subject: `Dev Ortale portfolio: ${message.subject}`,
 		html,
 		text: plainText,
-	});
+	};
 
+	if (relay) {
+		const { replyTo, ...fields } = payload;
+		const result = await fetch("http://mail:8081/emails", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ ...fields, reply_to: replyTo }),
+			redirect: "error",
+			signal: AbortSignal.timeout(6500),
+		});
+		if (!result.ok) {
+			await result.body?.cancel();
+			throw new Error("Contact relay failed");
+		}
+		const receipt = (await result.json()) as { id?: unknown };
+		if (typeof receipt?.id !== "string" || !receipt.id.trim())
+			throw new Error("Contact delivery unconfirmed");
+		return;
+	}
+	const { error } = await new Resend(apiKey).emails.send(payload);
 	if (error) throw new Error(`Resend delivery failed (${error.name})`);
 }

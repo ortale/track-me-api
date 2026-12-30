@@ -38,6 +38,15 @@
 		method GET HEAD
 		path /api/v1/health
 	}
+	@portfolio {
+		method POST OPTIONS
+		path /api/v1/contact
+		header_regexp Origin ^https://(www[.])?devortale[.]co[.]uk$
+		expression `"{$PORTFOLIO:off}" == "on"`
+	}
+	handle @portfolio {
+		import upstream
+	}
 	handle @live {
 		import upstream
 	}

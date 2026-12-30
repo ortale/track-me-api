@@ -1,0 +1,42 @@
+# Overlay for the portfolio only. No host port and no database membership.
+services:
+  api:
+    networks:
+      mailnet: {ipv4_address: "${MAIL_SUBNET:?}.3"}
+    environment:
+      CONTACT_RELAY: enabled
+      CONTACT_CORS_ORIGINS: https://devortale.co.uk,https://www.devortale.co.uk
+    depends_on:
+      mail: {condition: service_started}
+  caddy:
+    environment:
+      PORTFOLIO: "on"
+  mail:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, /data, /config]
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+    logging: {driver: local, options: {max-size: "2m", max-file: "2"}}
+    networks:
+      mailnet: {ipv4_address: "${MAIL_SUBNET:?}.2"}
+      delivery: {}
+    environment:
+      MAIL_BIND: "${MAIL_SUBNET:?}.2"
+      MAIL_CLIENT: "${MAIL_SUBNET:?}.3"
+    volumes:
+      - ./mail.caddy:/etc/caddy/Caddyfile:ro
+    secrets: [resend_header]
+networks:
+  mailnet:
+    internal: true
+    ipam:
+      config: [{subnet: "${MAIL_SUBNET:?}.0/24"}]
+  delivery: {}
+secrets:
+  resend_header: {file: "${SECRET_DIR:?}/resend_header"}

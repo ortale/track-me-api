@@ -1,0 +1,45 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	log default {
+		output discard
+	}
+	servers {
+		timeouts {
+			read_header 3s
+			read_body 5s
+			write 7s
+			idle 10s
+		}
+	}
+}
+http://:8081 {
+	bind {$MAIL_BIND}
+	@send {
+		remote_ip {$MAIL_CLIENT}
+		method POST
+		path /emails
+		header Content-Type application/json
+	}
+	handle @send {
+		request_body {
+			max_size 128KB
+		}
+		rewrite * /emails?
+		reverse_proxy https://api.resend.com {
+			header_up -*
+			header_up Host api.resend.com
+			header_up Content-Type application/json
+			header_up User-Agent TrackMe-Portfolio/1
+			import /run/secrets/resend_header
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 5s
+				read_timeout 5s
+				write_timeout 5s
+			}
+		}
+	}
+	respond 403
+}
