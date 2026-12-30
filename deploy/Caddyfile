@@ -5,6 +5,14 @@
 	https_port 8443
 	log default {
 		exclude http.log.error
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
 	}
 	servers {
 		protocols h1 h2
