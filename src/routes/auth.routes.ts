@@ -3,7 +3,7 @@ import express, { type ErrorRequestHandler } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { accessTokenLifetime } from "../auth/access-tokens.js";
-import { accountSecurity, auth, authTrustProxy } from "../auth/index.js";
+import { accessTokens, accountSecurity, auth, authTrustProxy } from "../auth/index.js";
 import { authClientIp, createBoundedRateStore } from "../auth/rate-limit.js";
 import { requireAuth } from "../middleware/auth.middleware.js";
 
@@ -71,12 +71,53 @@ function limitEmail(limit: number) {
 	});
 }
 
-export function createAuthRouter(security = accountSecurity) {
+import { prisma } from "../lib/prisma.js";
+import { googleVerifier, type VerifyIdentity } from "../auth/google-verifier.js";
+import { externalAccounts } from "../auth/external-accounts.js";
+
+function configuredVerifier() {
+	const id = process.env.GOOGLE_WEB_CLIENT_ID;
+	if (!id) return undefined;
+	const presenters = (process.env.GOOGLE_ANDROID_CLIENT_IDS ?? "").split(",").filter(Boolean);
+	if (![id,...presenters].every(value=>/^[a-z0-9-]+\.apps\.googleusercontent\.com$/.test(value))) throw Error("Invalid OAuth configuration");
+	return googleVerifier(id,presenters);
+}
+
+export function createAuthRouter(security = accountSecurity, verify: VerifyIdentity | undefined = configuredVerifier()) {
 	const router = express.Router();
 	router.use((_req, res, next) => {
 		res.set("Cache-Control", "no-store");
 		next();
 	});
+
+	if (verify) {
+		const external = externalAccounts(prisma, verify, id => accessTokens.sign(id));
+		const proof = z.strictObject({nonce:actionToken, idToken:z.string().min(1).max(12000)});
+		const body = express.json({limit:"16kb"});
+		const challenges = limitIp(30);
+		const submissions = limitIp(20);
+		const denied = {message:"Authentication failed"};
+		router.post("/google/challenge",challenges,json,async(req,res)=>{
+			if(!emptyBody.safeParse(req.body ?? {}).success) return res.status(400).json(invalidRequest);
+			return res.json(await external.challenge());
+		});
+		router.post("/google",submissions,body,async(req,res)=>{
+			const input=proof.safeParse(req.body);
+			if(!input.success) return res.status(400).json(invalidRequest);
+			const result=await external.exchange(input.data.nonce,input.data.idToken);
+			return result && !result.deleted ? res.json(tokenResponse(result)) : res.status(401).json(denied);
+		});
+		router.post("/google/delete/challenge",challenges,requireAuth,json,async(req,res)=>{
+			if(!emptyBody.safeParse(req.body ?? {}).success) return res.status(400).json(invalidRequest);
+			return res.json(await external.challenge({userId:req.authAccount!.id,sessionId:req.authSessionId!}));
+		});
+		router.post("/google/delete",submissions,requireAuth,body,async(req,res)=>{
+			const input=proof.safeParse(req.body);
+			if(!input.success) return res.status(400).json(invalidRequest);
+			const result=await external.exchange(input.data.nonce,input.data.idToken,{userId:req.authAccount!.id,sessionId:req.authSessionId!});
+			return result?.deleted ? res.status(204).end() : res.status(403).json(denied);
+		});
+	}
 
 	router.post(
 		"/register",

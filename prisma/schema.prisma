@@ -18,6 +18,7 @@ model User {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  identities   ExternalIdentity[]
   journeys     Journey[]
   authSessions AuthSession[]
   actionTokens AccountActionToken[]
@@ -52,6 +53,7 @@ model AuthSession {
   revokedAt         DateTime?
   user              User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   refreshTokens     RefreshToken[]
+  challenges        IdentityChallenge[]
 
   @@index([userId, revokedAt, inactiveExpiresAt])
 }
@@ -148,4 +150,26 @@ model JourneyPointBatch {
   journey        Journey @relation(fields: [journeyId], references: [id], onDelete: Cascade)
 
   @@id([journeyId, batchId])
+}
+
+model ExternalIdentity {
+  provider  String   @db.VarChar(32)
+  subject   Bytes    @db.VarBinary(255)
+  userId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, subject])
+  @@unique([userId, provider])
+}
+
+model IdentityChallenge {
+  digest    Bytes        @id @db.Binary(32)
+  sessionId String?
+  issuedAt  DateTime
+  expiresAt DateTime
+  session   AuthSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([expiresAt])
 }

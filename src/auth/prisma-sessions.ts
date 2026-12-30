@@ -11,7 +11,7 @@ import type { SessionRepository } from "./use-cases.js";
 const eligibleAccount = {
 	disabledAt: null,
 	emailVerifiedAt: { not: null },
-	passwordHash: { not: null },
+	OR: [{ passwordHash: { not: null } }, { identities: { some: { provider: "google" } } }],
 	email: { not: null },
 } satisfies Prisma.UserWhereInput;
 const sessionFields = {
@@ -31,6 +31,35 @@ function activeAt(now: Date) {
 	} satisfies Prisma.AuthSessionWhereInput;
 }
 
+export async function startSession(tx: Prisma.TransactionClient, userId: string, deviceName: string | undefined, digest: TokenDigest, now: Date) {
+	const absoluteExpiresAt = new Date(
+		now.getTime() + absoluteSessionLifetimeMs,
+	);
+	const inactiveExpiresAt = inactivityDeadline(
+		now,
+		absoluteExpiresAt,
+	);
+	const { id } = await tx.authSession.create({
+		data: {
+			userId,
+			deviceName,
+			createdAt: now,
+			lastActivityAt: now,
+			absoluteExpiresAt,
+			inactiveExpiresAt,
+			refreshTokens: {
+				create: {
+					digest,
+					issuedAt: now,
+					expiresAt: inactiveExpiresAt,
+				},
+			},
+		},
+		select: { id: true },
+	});
+	return { userId, sessionId: id };
+}
+
 export function createPrismaSessions(db: PrismaClient): SessionRepository {
 	// Serialize session writes with other sessions, account status changes, and deletion.
 	async function withAccountLock<T>(
@@ -42,7 +71,7 @@ export function createPrismaSessions(db: PrismaClient): SessionRepository {
 				const rows = await tx.$queryRaw<{ id: string }[]>`
 			SELECT id FROM \`User\`
 			WHERE id = ${userId} AND disabledAt IS NULL
-				AND passwordHash IS NOT NULL AND email IS NOT NULL AND emailVerifiedAt IS NOT NULL
+				AND (passwordHash IS NOT NULL OR EXISTS (SELECT 1 FROM ExternalIdentity e WHERE e.userId = \`User\`.id AND e.provider = 'google')) AND email IS NOT NULL AND emailVerifiedAt IS NOT NULL
 			FOR UPDATE
 		`;
 				return rows.length ? work(tx, new Date()) : null;
@@ -124,32 +153,7 @@ export function createPrismaSessions(db: PrismaClient): SessionRepository {
 					select: { passwordHash: true },
 				});
 				if (account?.passwordHash !== passwordHash) return null;
-				const absoluteExpiresAt = new Date(
-					now.getTime() + absoluteSessionLifetimeMs,
-				);
-				const inactiveExpiresAt = inactivityDeadline(
-					now,
-					absoluteExpiresAt,
-				);
-				const { id } = await tx.authSession.create({
-					data: {
-						userId,
-						deviceName,
-						createdAt: now,
-						lastActivityAt: now,
-						absoluteExpiresAt,
-						inactiveExpiresAt,
-						refreshTokens: {
-							create: {
-								digest,
-								issuedAt: now,
-								expiresAt: inactiveExpiresAt,
-							},
-						},
-					},
-					select: { id: true },
-				});
-				return { userId, sessionId: id };
+				return startSession(tx, userId, deviceName, digest, now);
 			});
 		},
 		rotate(digest, successorDigest) {

@@ -1,0 +1,32 @@
+# Opt-in for a dedicated isolated project. No public binding or Docker socket.
+services:
+  api:
+    networks:
+      proof: {ipv4_address: "${KEY_SUBNET:?}.3"}
+    environment:
+      GOOGLE_KEY_RELAY: enabled
+      GOOGLE_WEB_CLIENT_ID: "640639002032-frq2ro56remmen787o8tlh5ohvqhrrof.apps.googleusercontent.com"
+      GOOGLE_ANDROID_CLIENT_IDS: "${GOOGLE_ANDROID_CLIENT_IDS:?}"
+  googlekeys:
+    image: trackme-api:${RELEASE:?}
+    entrypoint: ["node", "/relay.cjs"]
+    volumes: ["./googlekeys.cjs:/relay.cjs:ro"]
+    environment:
+      KEY_SUBNET: "${KEY_SUBNET:?}"
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 96m
+    pids_limit: 32
+    logging: {driver: local, options: {max-size: "2m", max-file: "2"}}
+    networks:
+      proof: {ipv4_address: "${KEY_SUBNET:?}.2"}
+      keydelivery: {}
+networks:
+  proof:
+    internal: true
+    ipam:
+      config: [{subnet: "${KEY_SUBNET:?}.0/28"}]
+  keydelivery: {}
