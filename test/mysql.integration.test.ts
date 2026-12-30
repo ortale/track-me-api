@@ -63,6 +63,7 @@ function restartComposeDatabase(url: URL) {
 	);
 }
 
+const requireTls = process.env.MYSQL_TEST_REQUIRE_TLS === "1";
 const restartCompose = process.env.MYSQL_TEST_RESTART_COMPOSE === "1";
 
 before(() => {
@@ -81,6 +82,12 @@ before(() => {
 			!url.search,
 		"Use a password-protected loopback MySQL database with a name ending in _test",
 	);
+	if (requireTls) {
+		assert.ok(
+			!restartCompose && process.env.MYSQL_TLS_CA_FILE?.trim(),
+			"Run verified TLS separately from the cold RSA authentication check",
+		);
+	}
 	if (restartCompose) {
 		restartComposeDatabase(url);
 		process.env.MYSQL_TLS_CA_FILE = "";
@@ -103,7 +110,7 @@ test("A fresh password-authenticated MySQL connection preserves journey data and
 	const otherEmail = `${randomUUID()}@example.test`;
 
 	try {
-		if (restartCompose) {
+		if (restartCompose || requireTls) {
 			const [server] = await prisma.$queryRaw<
 				{ version: string }[]
 			>`SELECT VERSION() AS version`;
@@ -111,6 +118,15 @@ test("A fresh password-authenticated MySQL connection preserves journey data and
 				server?.version ?? "",
 				/^8\.4\./,
 				"Expected MySQL 8.4",
+			);
+		}
+		if (requireTls) {
+			const [cipher] = await prisma.$queryRaw<
+				{ Value: string }[]
+			>`SHOW SESSION STATUS LIKE 'Ssl_cipher'`;
+			assert.ok(
+				cipher?.Value?.trim(),
+				"Expected an encrypted MySQL session",
 			);
 		}
 		const owner = await prisma.user.upsert({

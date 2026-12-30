@@ -1,6 +1,9 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import type { ContactEmailMessage, ContactEmailSender } from "../services/contact-email.service";
+import type {
+	ContactEmailMessage,
+	ContactEmailSender,
+} from "../services/contact-email.service";
 import { sendContactEmail } from "../services/contact-email.service";
 
 const containsHeaderBreak = (value: string) => /[\r\n\0]/.test(value);
@@ -25,7 +28,10 @@ export const contactMessageSchema = z
 			.trim()
 			.min(1, "Subject is required")
 			.max(150, "Subject must be 150 characters or fewer")
-			.refine((value) => !containsHeaderBreak(value), "Subject is invalid"),
+			.refine(
+				(value) => !containsHeaderBreak(value),
+				"Subject is invalid",
+			),
 		message: z
 			.string()
 			.trim()
@@ -46,7 +52,9 @@ export function createContactHandler(
 
 		if (
 			(typeof honeypot === "string" && honeypot.trim().length > 0) ||
-			(typeof honeypot !== "string" && honeypot !== undefined && honeypot !== null)
+			(typeof honeypot !== "string" &&
+				honeypot !== undefined &&
+				honeypot !== null)
 		) {
 			return res.status(202).json({
 				message: "If the message is eligible, it has been received.",
@@ -71,14 +79,15 @@ export function createContactHandler(
 
 		try {
 			await sendEmail(message);
-			return res.status(201).json({ message: "Your message has been sent." });
-		} catch (error) {
-			console.error(
-				"Contact email delivery failed:",
-				error instanceof Error ? error.name : "UnknownError",
-			);
+			return res
+				.status(201)
+				.json({ message: "Your message has been sent." });
+		} catch {
+			console.error("Contact email delivery failed");
+
 			return res.status(503).json({
-				message: "Email delivery is temporarily unavailable. Please try again later.",
+				message:
+					"Email delivery is temporarily unavailable. Please try again later.",
 			});
 		}
 	};

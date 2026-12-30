@@ -1,3 +1,4 @@
+import { journeyError } from "../lib/journey-log.js";
 import { Router, type RequestHandler } from "express";
 import { requireAuth } from "../middleware/auth.middleware";
 import {
@@ -42,7 +43,7 @@ router.get("/", requireAuth, async (req, res) => {
 		});
 		res.json(journeys);
 	} catch (error) {
-		console.error("List journeys error:", error);
+		journeyError("List journeys", error);
 		res.status(500).json({ message: "Failed to retrieve journeys" });
 	}
 });

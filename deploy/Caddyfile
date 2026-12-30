@@ -1,0 +1,40 @@
+{
+	admin off
+	auto_https disable_redirects
+	http_port 8080
+	https_port 8443
+	log default {
+		exclude http.log.error
+	}
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+		timeouts {
+			read_header 5s
+			read_body 12s
+			write 15s
+			idle 45s
+		}
+	}
+}
+import policy.caddy
+http://127.0.0.1:8090 {
+	bind 127.0.0.1
+	handle /live {
+		rewrite * /api/v1/health
+		import upstream
+	}
+	handle /ready {
+		rewrite * /api/v1/health/ready
+		import upstream
+	}
+	respond 404
+}
+http://:8080 {
+	@approved host api.devortale.co.uk
+	redir @approved https://api.devortale.co.uk{uri} 308
+	respond 421
+}
+https://api.devortale.co.uk:8443 {
+	import prelaunch
+}

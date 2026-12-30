@@ -1,0 +1,9 @@
+services:
+  caddy:
+    ports: ["127.0.0.1:18080:8080", "127.0.0.1:18443:8443"]
+    volumes:
+      - ./test.caddy:/etc/caddy/Caddyfile:ro
+    secrets: [edge_cert, edge_key]
+secrets:
+  edge_cert: {file: "${SECRET_DIR:?}/edge_cert"}
+  edge_key: {file: "${SECRET_DIR:?}/edge_key"}

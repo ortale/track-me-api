@@ -1,0 +1,47 @@
+(upstream) {
+	reverse_proxy api:3000 {
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host api.devortale.co.uk
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 8s
+			read_timeout 12s
+			write_timeout 12s
+		}
+	}
+}
+(prelaunch) {
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Cache-Control no-store
+	}
+	request_body {
+		max_size 1MB
+	}
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+	@live {
+		method GET HEAD
+		path /api/v1/health
+	}
+	handle @live {
+		import upstream
+	}
+	handle {
+		respond 404
+	}
+}

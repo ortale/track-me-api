@@ -1,3 +1,4 @@
+import { network } from "../config/env.js";
 import express, { type ErrorRequestHandler } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { z } from "zod";
@@ -53,6 +54,7 @@ function limitIp(limit: number) {
 					authTrustProxy,
 					req.socket.remoteAddress,
 					req.get("x-forwarded-for"),
+					network.proxy,
 				),
 			),
 	});

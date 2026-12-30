@@ -5,11 +5,17 @@ export function authClientIp(
 	trustProxy: boolean,
 	peer: string | undefined,
 	forwardedFor: string | undefined,
+	proxy = "127.0.0.1",
 ) {
 	const loopback =
 		peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
 	const forwarded = forwardedFor?.trim();
-	if (trustProxy && loopback && forwarded && isIP(forwarded))
+	if (
+		trustProxy &&
+		(proxy === "127.0.0.1" ? loopback : peer === proxy) &&
+		forwarded &&
+		isIP(forwarded)
+	)
 		return forwarded;
 	return peer ?? "unknown";
 }

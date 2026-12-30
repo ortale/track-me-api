@@ -1,0 +1,120 @@
+x-log: &log
+  driver: local
+  options: {max-size: "10m", max-file: "3"}
+x-worker: &worker
+  user: "1000:1000"
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  logging: *log
+  pids_limit: 160
+  mem_limit: 768m
+  cpus: 1.5
+services:
+  db:
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    networks: [storage]
+    restart: unless-stopped
+    logging: *log
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 300
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:?}
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/admin
+    secrets: [admin, runtime, migration, db_ca, db_cert, db_key]
+    volumes:
+      - data:/var/lib/mysql
+      - ./init.sh:/docker-entrypoint-initdb.d/10-users.sh:ro
+    command:
+      - --require-secure-transport=ON
+      - --ssl-ca=/run/secrets/db_ca
+      - --ssl-cert=/run/secrets/db_cert
+      - --ssl-key=/run/secrets/db_key
+      - --default-time-zone=+00:00
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --mysqlx=OFF
+      - --innodb-lock-wait-timeout=${LOCK_TIMEOUT:-50}
+      - --innodb-buffer-pool-size=384M
+      - --max-connections=75
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$(cat /run/secrets/runtime) mysql -h db --ssl-mode=VERIFY_IDENTITY --ssl-ca=/run/secrets/db_ca -u tm_runtime -D $$MYSQL_DATABASE -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    stop_grace_period: 60s
+  migrate:
+    <<: *worker
+    image: trackme-migrate:${RELEASE:?}
+    profiles: [maintenance]
+    networks: [storage]
+    environment: {DB_NAME: "${DB_NAME:?}", CHECKPOINT_DISABLE: "1", HOME: /tmp}
+    secrets: [migration, db_ca]
+    restart: "no"
+  api:
+    <<: *worker
+    image: trackme-api:${RELEASE:?}
+    networks:
+      proxy: {ipv4_address: "${SUBNET:?}.3"}
+      storage: {}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      db: {condition: service_healthy}
+    secrets: [runtime, db_ca, jwt]
+    environment:
+      NODE_ENV: production
+      API_BIND_ADDRESS: ${SUBNET:?}.3
+      TRUSTED_PROXY_IP: ${SUBNET:?}.2
+      AUTH_TRUST_PROXY: "true"
+      CORS_ORIGIN: https://devortale.co.uk
+      CONTACT_CORS_ORIGINS: https://devortale.co.uk
+      JWT_ISSUER: https://api.devortale.co.uk
+      JWT_AUDIENCE: trackme-api
+      JWT_ACTIVE_KEY_ID: ${KEY_ID:?}
+      DB_NAME: ${DB_NAME:?}
+    healthcheck:
+      test: ["CMD", "node", "runtime.cjs", "probe"]
+      timeout: 5s
+      interval: 20s
+      retries: 3
+  caddy:
+    <<: *worker
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    networks:
+      proxy: {ipv4_address: "${SUBNET:?}.2"}
+      edge: {}
+    depends_on:
+      api: {condition: service_healthy}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./policy.caddy:/etc/caddy/policy.caddy:ro
+      - ${CADDY_STATE:?}/data:/data
+      - ${CADDY_STATE:?}/config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+networks:
+  edge: {}
+  proxy:
+    internal: true
+    ipam:
+      config: [{subnet: "${SUBNET:?}.0/24"}]
+  storage: {internal: true}
+volumes:
+  data: {}
+secrets:
+  admin: {file: "${SECRET_DIR:?}/admin"}
+  migration: {file: "${SECRET_DIR:?}/migration"}
+  runtime: {file: "${SECRET_DIR:?}/runtime"}
+  db_ca: {file: "${SECRET_DIR:?}/db_ca"}
+  db_key: {file: "${SECRET_DIR:?}/db_key"}
+  db_cert: {file: "${SECRET_DIR:?}/db_cert"}
+  jwt: {file: "${SECRET_DIR:?}/jwt"}

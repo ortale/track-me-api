@@ -1,3 +1,4 @@
+import { journeyError } from "../lib/journey-log.js";
 import { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
@@ -57,7 +58,7 @@ export async function listJourneys(req: Request, res: Response) {
 
 		return res.json(journeys);
 	} catch (error) {
-		console.error("List journeys error:", error);
+		journeyError("List journeys", error);
 
 		return res.status(500).json({
 			message: "Failed to retrieve journeys",
@@ -92,7 +93,7 @@ export async function getJourney(req: Request, res: Response) {
 
 		return res.json(journey);
 	} catch (error) {
-		console.error("Get journey error:", error);
+		journeyError("Get journey", error);
 
 		return res.status(500).json({
 			message: "Failed to retrieve journey",
@@ -125,7 +126,7 @@ export async function createJourney(req: Request, res: Response) {
 
 		return res.status(201).json(journey);
 	} catch (error) {
-		console.error("Create journey error:", error);
+		journeyError("Create journey", error);
 
 		return res.status(500).json({
 			message: "Failed to create journey",
@@ -165,7 +166,7 @@ export async function updateJourney(req: Request, res: Response) {
 
 		return res.json(updatedJourney);
 	} catch (error) {
-		console.error("Update journey error:", error);
+		journeyError("Update journey", error);
 
 		return res.status(500).json({
 			message: "Failed to update journey",
@@ -195,7 +196,7 @@ export async function deleteJourney(req: Request, res: Response) {
 
 		return res.status(204).send();
 	} catch (error) {
-		console.error("Delete journey error:", error);
+		journeyError("Delete journey", error);
 
 		return res.status(500).json({
 			message: "Failed to delete journey",
@@ -227,7 +228,7 @@ export async function listJourneyPoints(req: Request, res: Response) {
 
 		return res.json(points);
 	} catch (error) {
-		console.error("List journey points error:", error);
+		journeyError("List journey points", error);
 
 		return res.status(500).json({
 			message: "Failed to retrieve journey points",
@@ -266,7 +267,7 @@ export async function createJourneyPoint(req: Request, res: Response) {
 
 		return res.status(201).json(point);
 	} catch (error) {
-		console.error("Create journey point error:", error);
+		journeyError("Create journey point", error);
 
 		return res.status(500).json({
 			message: "Failed to create journey point",
@@ -307,7 +308,7 @@ export async function createJourneyPoints(req: Request, res: Response) {
 			inserted: result.count,
 		});
 	} catch (error) {
-		console.error("Create journey points error:", error);
+		journeyError("Create journey points", error);
 
 		return res.status(500).json({
 			message: "Failed to create journey points",
@@ -336,7 +337,7 @@ export async function deleteJourneyPoints(req: Request, res: Response) {
 
 		return res.status(204).send();
 	} catch (error) {
-		console.error("Delete journey points error:", error);
+		journeyError("Delete journey points", error);
 
 		return res.status(500).json({
 			message: "Failed to delete journey points",
