@@ -668,6 +668,28 @@ test("journey v2 lifecycle is idempotent and isolated from legacy writers", asyn
 				finalSequence,
 			});
 
+		await t.test("saved pages are bounded, stable and scoped to the authenticated owner", async () => {
+			const root = "/v2/journeys";
+			for (const bad of ["limit=0","limit=51","after=no","userId=" + other.userId]) {
+				assert.equal((await request("GET", root + "?" + bad)).status, 400);
+			}
+			const ids = [randomUUID(), randomUUID()].sort();
+			for (const key of ids) {
+				const target = root + "/" + key;
+				assert.equal((await request("PUT", target, start)).status, 201);
+				assert.equal((await finish(target, 0)).status, 200);
+			}
+			const first = await (await request("GET", root + "?limit=1")).json();
+			assert.equal(first.nextCursor, ids[0]);
+			assert.equal(first.journeys.length, 1);
+			const second = await (await request("GET", root + "?limit=1&after=" + first.nextCursor)).json();
+			assert.equal(second.nextCursor, null);
+			assert.deepEqual(second.journeys, [{ ...start, clientJourneyId: ids[1],
+				version: 1, finalSequence: 0, finishedAt: new Date(at).toISOString() }]);
+			assert.deepEqual(await (await request("GET", root, undefined, other.token)).json(),
+				{ journeys: [], nextCursor: null });
+		});
+
 		await t.test(
 			"point uploads are atomic, idempotent and cursor ordered",
 			async () => {

@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { rateLimit } from "express-rate-limit";
+import { prisma } from "../lib/prisma.js";
 import {
 	json,
 	Router,
@@ -24,6 +27,37 @@ import {
 import { prismaGps } from "../journeys/prisma-gps.js";
 
 const router = Router();
+router.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: "draft-7", legacyHeaders: false }));
+
+// Finished V2 resources are immutable. Re-scan from the beginning on each
+// reconciliation so a late finish with a smaller UUID cannot be missed.
+const savedPage = z.strictObject({
+	after: canonicalUuid.optional(),
+	limit: z.string().regex(/^[1-9][0-9]?$/).transform(Number).pipe(z.int().max(50)).optional().default(25),
+});
+router.get("/", requireAuth, async (req, res) => {
+	const page = savedPage.safeParse(req.query);
+	if (!page.success) {
+		res.status(400).json({ code: "INVALID_SAVED_PAGE" });
+		return;
+	}
+	const { after, limit } = page.data;
+	const rows = await prisma.journey.findMany({
+		where: {
+			userId: req.authAccount!.id, protocolVersion: 2, lifecycleState: "FINISHED",
+			clientJourneyId: after ? { gt: after } : { not: null },
+			finishedAt: { not: null }, finalGpsSequence: { not: null },
+		},
+		orderBy: { clientJourneyId: "asc" }, take: limit + 1,
+		select: { clientJourneyId: true, name: true, startedAt: true, finishedAt: true,
+			lifecycleVersion: true, finalGpsSequence: true },
+	});
+	const journeys = rows.slice(0, limit).map(({ lifecycleVersion, finalGpsSequence, ...row }) => ({
+		...row, version: lifecycleVersion, finalSequence: Number(finalGpsSequence),
+	}));
+	res.json({ journeys, nextCursor: rows.length > limit ? journeys.at(-1)!.clientJourneyId : null });
+});
+
 const lifecycle = createJourneyLifecycle(prismaJourneyLifecycle);
 const invalid = { message: "Invalid journey request" };
 

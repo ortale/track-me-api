@@ -54,6 +54,30 @@
 		path /api/v1/auth/me
 		expression `"{$GOOGLE_AUTH:off}" == "on"`
 	}
+	@syncGET {
+		method GET
+		path_regexp syncGET ^/api/v2/journeys(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/points)?$
+		expression `"{$JOURNEY_SYNC:off}" == "on"`
+	}
+	handle @syncGET {
+		import upstream
+	}
+	@syncPUT {
+		method PUT
+		path_regexp syncPUT ^/api/v2/journeys/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(/point-batches/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$
+		expression `"{$JOURNEY_SYNC:off}" == "on"`
+	}
+	handle @syncPUT {
+		import upstream
+	}
+	@syncPOST {
+		method POST
+		path_regexp syncPOST ^/api/v2/journeys/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/transitions$
+		expression `"{$JOURNEY_SYNC:off}" == "on"`
+	}
+	handle @syncPOST {
+		import upstream
+	}
 	handle @identityWrite {
 		import upstream
 	}
